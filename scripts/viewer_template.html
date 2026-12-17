@@ -194,16 +194,71 @@ function pass(i, ref = '') {
 const filtering = () => q.value.trim() || stSel.value;
 
 // ---- 上流・下流
-let parents, children;
+let parents, children, graphEdges;
+const verification = new Map([['CODE','CR'], ['DD','UT'], ['BD','IT'], ['SPEC','ST'], ['REQ','AT']]);
+const checks = new Set(verification.values());
 function indexEdges() {
   parents = new Map(); children = new Map();
   D.edges.filter(e => e.kind === 'trace').forEach(e => {
     (parents.get(e.t) || parents.set(e.t, new Set()).get(e.t)).add(e.s);
     (children.get(e.s) || children.set(e.s, new Set()).get(e.s)).add(e.t);
   });
+  graphEdges = processEdges();
 }
 indexEdges();
 function walk(id, map, acc) { (map.get(id) || []).forEach(n => { if (!acc.has(n)) { acc.add(n); walk(n, map, acc); } }); return acc; }
+
+// コードから上位の設計へ戻りながら、枝ごとの最終工程を次の検証工程に結ぶ。
+// 詳細パネルとV字モデルが使う正本の参照関係は変更しない。
+function processEdges() {
+  const edges = D.edges.filter(e => e.kind !== 'trace' || !checks.has(items.get(e.t)?.prefix));
+  const ends = new Map();
+  const linked = new Map();
+  for (const [stage, check] of verification) {
+    for (const item of D.items) {
+      if (item.prefix !== stage) continue;
+      const upstream = new Set(stage === 'CODE' ? [item.id] : []);
+      const targets = [];
+      for (const child of children.get(item.id) || []) {
+        if (items.get(child)?.prefix === check) targets.push(child);
+        else for (const end of ends.get(child) || []) upstream.add(end);
+      }
+      for (const source of upstream) {
+        if (!linked.has(source)) linked.set(source, new Set());
+        for (const target of targets) {
+          if (linked.get(source).has(target)) continue;
+          linked.get(source).add(target);
+          edges.push({s: source, t: target, kind: 'trace'});
+        }
+      }
+      ends.set(item.id, targets.length ? targets : upstream);
+    }
+  }
+  return edges;
+}
+
+function processSelection(id) {
+  const selected = new Set([id]);
+  const isCheck = checks.has(items.get(id)?.prefix);
+  const roots = isCheck ? parents.get(id) || [] : [id];
+  for (const root of roots) {
+    selected.add(root);
+    walk(root, children, selected);
+    // 共有設計を経由して、別の要求・要件のテストへ広げない。
+    for (const ancestor of walk(root, parents, new Set())) {
+      selected.add(ancestor);
+      for (const child of children.get(ancestor) || []) {
+        if (checks.has(items.get(child)?.prefix)) selected.add(child);
+      }
+    }
+  }
+  if (isCheck) {
+    for (const peer of selected) {
+      if (peer !== id && items.get(peer)?.prefix === items.get(id).prefix) selected.delete(peer);
+    }
+  }
+  return selected;
+}
 
 // ---- サマリー
 function summary() {
@@ -330,7 +385,7 @@ function renderGraph(el) {
     const list = D.items.filter(i => ps.includes(i.prefix)).sort((a, b) => ps.indexOf(a.prefix) - ps.indexOf(b.prefix) || a.id.localeCompare(b.id));
     list.forEach((i, k) => { pos.set(i.id, {x: 10 + c * (NW + GAPX), y: TOP + k * (NH + GAPY)}); maxY = Math.max(maxY, TOP + (k + 1) * (NH + GAPY)); });
   });
-  const hl = sel ? new Set([sel, ...walk(sel, parents, new Set()), ...walk(sel, children, new Set())]) : null;
+  const hl = sel ? processSelection(sel) : null;
   const auxHl = sel ? new Set(D.edges.filter(e => e.kind !== 'trace' && (e.s === sel || e.t === sel)).flatMap(e => [e.s, e.t])) : new Set();
   if (!stages.length) {
     el.innerHTML = '<p class="empty">表示する項目がありません。</p>';
@@ -347,7 +402,7 @@ function renderGraph(el) {
   stages.forEach((ps, c) => {
     s += `<text class="colhead" x="${10 + c * (NW + GAPX)}" y="16">${HEAD[COLS.indexOf(ps)]}</text>`;
   });
-  D.edges.forEach(e => {
+  graphEdges.forEach(e => {
     const a = pos.get(e.s), b = pos.get(e.t);
     if (!a || !b) return;
     const aux = e.kind !== 'trace';

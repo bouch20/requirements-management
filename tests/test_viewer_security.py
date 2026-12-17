@@ -246,6 +246,33 @@ class NodeCase(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node が使えない")
 class TestViewerFilters(NodeCase):
+    def test_graph_follows_the_selected_requirement_through_shared_design(self):
+        out = self.run_js("""(() => {
+          const pairs = graphEdges.filter(e => e.kind === 'trace').map(e => [e.s, e.t]);
+          return {pairs, forward: [...processSelection('SPEC-001')],
+                  reverse: [...processSelection('ST-001')],
+                  direct: [...parents.get('ST-001')]};
+        })()""")
+        path = ['SPEC-001', 'BD-001', 'DD-001', 'CODE-001', 'CR-001',
+                'UT-001', 'IT-001', 'ST-001', 'AT-001']
+        for source, target in zip(path, path[1:]):
+            self.assertEqual(out['pairs'].count([source, target]), 1)
+        for selected in (out['forward'], out['reverse']):
+            self.assertTrue(set(path).issubset(selected))
+            self.assertNotIn('ST-002', selected)
+        self.assertEqual(out['direct'], ['SPEC-001'])
+        for source, target in out['pairs']:
+            self.assertNotIn((source.split('-')[0], target.split('-')[0]),
+                             [('REQ', 'AT'), ('SPEC', 'ST'), ('BD', 'IT'), ('DD', 'UT')])
+
+    def test_graph_bridges_missing_review_and_unit_test_on_the_same_branch(self):
+        out = self.run_js("""(() => {
+          D.edges = D.edges.filter(e => !['CR-001', 'UT-001'].includes(e.t));
+          indexEdges();
+          return graphEdges.filter(e => e.s === 'CODE-001').map(e => e.t);
+        })()""")
+        self.assertIn('IT-001', out)
+
     def test_column_selection_and_detail_visibility(self):
         out = self.run_js("""(() => {
           const panel = document.getElementById('detail');
