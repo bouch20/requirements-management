@@ -152,6 +152,26 @@ class TestParse(Base):
 class TestCheck(Base):
     """DD-002 検証規則"""
 
+    def test_duplicate_id_reports_both_paths_even_when_the_valid_file_is_loaded_last(self):
+        original = self.root / "goals/GOAL-001.md"
+        misplaced = self.write("wishes/GOAL-001.md", self.read("goals/GOAL-001.md"))
+        code, _, err = quiet(T.check, self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("ID GOAL-001 が重複", err)
+        self.assertIn(str(original), err)
+        self.assertIn(str(misplaced), err)
+        self.assertEqual(quiet(T.sync, self.root)[0], 1)
+
+    def test_link_keys_are_restricted_to_the_record_kind(self):
+        rel = "specifications/SPEC-001.md"
+        self.edit(rel, "x-rm-related: []", "x-rm-related: []\nx-rm-verifies: [GOAL-001]\n"
+                  "x-rm-sources: [WISH-001#2]\nx-rm-affects: [REQ-001]")
+        for key in ("verifies", "sources", "affects"):
+            with self.subTest(key=key):
+                self.assertErrorContains(f"x-rm-{key} は SPEC- のリンクには使えない")
+        self.assertNotIn("検証する対象:", self.read(rel))
+        self.assertNotIn("影響を受ける項目:", self.read(rel))
+
     def test_valid_bundle_has_no_errors(self):
         self.assertEqual(self.errors(), [])
 
@@ -316,6 +336,17 @@ class TestSync(Base):
         _, out, _ = quiet(T.sync, self.root)
         self.assertIn("1 件を更新", out)
         self.assertIn("GOAL-002.md", self.read("requirements/REQ-001.md"))
+
+    def test_sync_preserves_a_marker_example_and_the_following_prose(self):
+        rel = "requirements/REQ-001.md"
+        example = f"```html\n{T.BLOCK_BEGIN}\n```\n\nここは手書きの本文。  \n\n"
+        self.edit(rel, T.BLOCK_BEGIN, example + T.BLOCK_BEGIN, sync=False)
+        self.edit("goals/GOAL-001.md", "title: 目的", "title: 更新した目的", sync=False)
+        self.assertEqual(quiet(T.sync, self.root)[0], 0)
+        self.assertIn(example, self.read(rel))
+        self.assertIn("GOAL-001 更新した目的", self.read(rel))
+        self.assertEqual(self.errors(), [])
+        self.assertIn("0 件を更新", quiet(T.sync, self.root)[1])
 
     def test_item_without_links_has_no_block(self):
         self.assertNotIn("trace:begin", self.read("goals/GOAL-001.md"))
@@ -535,6 +566,31 @@ class TestSaveItem(Base):
         self.assertIn("書き換えた。", text)
         self.assertIn("x-rm-version: 2", text)
         self.assertIn("- 上位の目的: [GOAL-001 目的]", text)
+        self.assertEqual(self.errors(), [])
+
+    def test_body_change_increments_version_with_the_same_whitespace_as_the_parser(self):
+        rel = "requirements/REQ-001.md"
+        for line in ("x-rm-version:\t1", "x-rm-version : 1  "):
+            with self.subTest(line=line):
+                self.write(rel, FILES[rel].replace("x-rm-version: 1", line))
+                quiet(T.sync, self.root)
+                self.assertEqual(self.errors(), [])
+                self.assertEqual(T.save_item(self.root, "REQ-001", body="更新した本文。"), (True, []))
+                meta, _, _ = T.parse(self.root / rel)
+                self.assertEqual(meta["x-rm-version"], "2")
+                self.assertIn(line.replace("1", "2") + "\n", self.read(rel))
+
+    def test_body_revision_still_matches_after_status_and_generated_link_updates(self):
+        item_id = "REQ-001"
+        data = T.viewer_data(self.root, editable=True)
+        revision = next(i["body_revision"] for i in data["items"] if i["id"] == item_id)
+        self.assertEqual(T.save_item(self.root, item_id, status="承認"), (True, []))
+        self.edit("goals/GOAL-001.md", "title: 目的", "title: 更新した目的")
+        self.assertEqual(T.save_item(self.root, item_id, body="更新した本文。", expected_revision=revision), (True, []))
+        text = self.read("requirements/REQ-001.md")
+        self.assertIn("x-rm-status: 承認", text)
+        self.assertIn("GOAL-001 更新した目的", text)
+        self.assertIn("更新した本文。", text)
         self.assertEqual(self.errors(), [])
 
     def test_saving_same_body_does_not_change_the_file(self):

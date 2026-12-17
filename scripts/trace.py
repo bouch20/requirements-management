@@ -15,6 +15,7 @@
 --root の既定は knowledge/（バンドルのルート）。
 """
 import argparse
+import hashlib
 import os
 import re
 import sys
@@ -85,12 +86,23 @@ LIST_KEYS = set(LINK_LABELS) | {"symbols"}  # frontmatter でリスト形式（[
 KEY_RE = re.compile(r"[A-Za-z0-9_-]+")  # frontmatter のキーに許す文字
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 FM_RE = re.compile(r"^(---\n.*?\n---\n)(.*)$", re.S)
-BLOCK_RE = re.compile(r"\n*<!-- trace:begin.*?<!-- trace:end -->\n?", re.S)
+BLOCK_BEGIN = "<!-- trace:begin 自動生成: python3 scripts/trace.py sync -->"
+BLOCK_END = "<!-- trace:end -->"
+BLOCK_LABELS = "|".join(map(re.escape, LINK_LABELS.values()))
+BLOCK_RE = re.compile(
+    rf"^{re.escape(BLOCK_BEGIN)}\n## 関連\n\n"
+    rf"(?:- (?:{BLOCK_LABELS}): \[[^\n]+\]\([^\n]+\)\n)+"
+    rf"{re.escape(BLOCK_END)}[ \t\n]*\Z",
+    re.M,
+)
 
 
 def parse(path):
     """(frontmatter dict, frontmatter 部分の文字列, 本文) を返す。失敗時は (None, None, None)。"""
-    text = path.read_text(encoding="utf-8")
+    return parse_text(path.read_text(encoding="utf-8"))
+
+
+def parse_text(text):
     m = FM_RE.match(text)
     if not m:
         return None, None, None
@@ -115,11 +127,16 @@ def get(m, key):
 
 def load(root):
     items, errors = {}, []
+    seen = {}
     for prefix, (dirname, _, _, _) in KINDS.items():
         d = root / dirname
         if not d.is_dir():
             continue
         for p in sorted(d.glob("*.md")):
+            if p.stem in seen:
+                errors.append(f"{p}: ID {p.stem} が重複している（{seen[p.stem]}）")
+                continue
+            seen[p.stem] = p
             meta, _, body = parse(p)
             if meta is None:
                 errors.append(f"{p}: frontmatter を読めない")
@@ -135,10 +152,22 @@ def link_values(m, key):
     return v if isinstance(v, list) else []
 
 
+def allowed_link_keys(prefix):
+    required = KINDS[prefix][2]
+    if prefix == "CHG":
+        return {"affects"}
+    if prefix == "REQ":
+        return {required, "sources", "related"}
+    return {required, "related"}
+
+
 def expected_block(m, items):
     """本文に置く OKF 形式（標準 Markdown リンク）の関連リンクを組み立てる。"""
     lines = []
+    allowed = allowed_link_keys(m["_prefix"])
     for key, label in LINK_LABELS.items():
+        if key not in allowed:
+            continue
         links = []
         for ref in link_values(m, key):
             base = ref.partition("#")[0]
@@ -150,15 +179,15 @@ def expected_block(m, items):
             lines.append(f"- {label}: " + "、".join(links))
     if not lines:
         return ""
-    return ("<!-- trace:begin 自動生成: python3 scripts/trace.py sync -->\n"
-            "## 関連\n\n" + "\n".join(lines) + "\n<!-- trace:end -->")
+    return f"{BLOCK_BEGIN}\n## 関連\n\n" + "\n".join(lines) + f"\n{BLOCK_END}"
 
 
 def split_body(body):
-    """本文を (自動生成ブロックを除いた本文, 現在のブロック) に分ける。"""
+    """本文末尾にある正規の自動生成ブロックだけを切り離す。"""
     m = BLOCK_RE.search(body)
-    current = m.group(0).strip() if m else ""
-    return BLOCK_RE.sub("", body).rstrip(), current
+    if not m:
+        return body.rstrip("\n"), ""
+    return body[:m.start()].rstrip("\n"), m.group(0).rstrip()
 
 
 def find_repo_root(root):
@@ -231,7 +260,7 @@ def collect_errors(root):
         if created and not DATE_RE.match(created):
             err(f"{P}created は YYYY-MM-DD")
         ver = get(m, "version")
-        if ver and not ver.isdigit():
+        if ver and not ver.isdecimal():
             err(f"{P}version は整数")
         if prefix == "CHG":
             if get(m, "level") and get(m, "level") not in CHANGE_LEVEL:
@@ -239,22 +268,27 @@ def collect_errors(root):
             if get(m, "reason") and get(m, "reason") not in CHANGE_REASON:
                 err(f"{P}reason は {sorted(CHANGE_REASON)} のいずれか")
         # --- リンク
+        allowed = allowed_link_keys(prefix)
         for key in LINK_LABELS:
-            for ref in get(m, key) or []:
-                base, _, anchor = ref.partition("#")
+            refs = link_values(m, key)
+            if refs and key not in allowed:
+                err(f"{P}{key} は {prefix}- のリンクには使えない")
+                continue
+            for ref in refs:
+                base, separator, anchor = ref.partition("#")
                 if base not in items:
                     err(f"{P}{key} の参照先 {ref} が存在しない")
                     continue
-                if anchor and key != "sources":
+                if separator and key != "sources":
                     err(f"{P}{key} にアンカー（#番号）は付けられない。要望の項目を指す {P}sources だけで使える（{ref}）")
                     continue
                 if key == req_key and items[base]["_prefix"] != target:
                     err(f"{P}{key} は {target}- を参照する（{ref}）")
-                if key == "related" and prefix != "CHG" and items[base]["_prefix"] != prefix:
+                if key == "related" and items[base]["_prefix"] != prefix:
                     err(f"{P}related は同じ種別（{prefix}-）の項目だけを指す。段をまたぐ関係は、前後の段への必須リンクで表す（{ref}）")
                 if key == "sources" and items[base]["_prefix"] != "WISH":
                     err(f"{P}sources は WISH- を参照する（{ref}）")
-                if anchor and anchor not in items[base]["_numbers"]:
+                if separator and anchor not in items[base]["_numbers"]:
                     err(f"{ref}: {base} に番号付き項目 {anchor}. がない")
         if req_key and get(m, "status") != "取り下げ" and not get(m, req_key):
             err(f"{P}{req_key} が 1 件以上必要")
@@ -275,7 +309,7 @@ def collect_errors(root):
         if current != expected_block(m, items):
             err("本文の「関連」リンクが frontmatter と一致しない（python3 scripts/trace.py sync で更新）")
     # 整理済の要望記録は、少なくとも 1 件の要求から参照されていること
-    cited = {r.partition("#")[0] for m in items.values() for r in link_values(m, "sources")}
+    cited = {r.partition("#")[0] for m in items.values() if m["_prefix"] == "REQ" for r in link_values(m, "sources")}
     for id_, m in items.items():
         if m["_prefix"] == "WISH" and get(m, "status") == "整理済" and id_ not in cited:
             errors.append(f"{m['_path']}: 整理済だが、どの要求の {P}sources からも参照されていない")
@@ -416,7 +450,11 @@ def vmodel(items):
     return {"levels": levels, "pairs": pairs}
 
 
-def viewer_data(root):
+def body_revision(body):
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def viewer_data(root, editable=False):
     """ビューアに渡すデータ（項目・辺・トレース行・状態の選択肢）を返す。"""
     items, errors = load(root)
     if errors:
@@ -431,13 +469,15 @@ def viewer_data(root):
             "status": fields.get("status", ""), "fields": fields,
             "body": text, "path": os.path.relpath(m["_path"], root),
         })
+        if editable:
+            data_items[-1]["body_revision"] = body_revision(text)
         _, _, key, _ = KINDS[m["_prefix"]]
         for k in ([key] if key else []) + (["sources"] if m["_prefix"] == "REQ" else []):
             for ref in link_values(m, k):
                 edges.append({"s": ref.partition("#")[0], "t": id_, "kind": "trace", "ref": ref})
-        for k in ("related", "affects"):
-            for ref in link_values(m, k):
-                edges.append({"s": id_, "t": ref.partition("#")[0], "kind": k})
+        aux = "affects" if m["_prefix"] == "CHG" else "related"
+        for ref in link_values(m, aux):
+            edges.append({"s": id_, "t": ref.partition("#")[0], "kind": aux})
     rows = [{"wishes": link_values(items[r["r"]], "sources") if r["r"] else [], **r} for r in trace_rows(items)]
     statuses = {p: STATUS_ORDER_BY_KIND.get(p, STATUS_ORDER) for p in KINDS}
     return {"items": data_items, "edges": edges, "rows": rows, "statuses": statuses,
@@ -453,7 +493,6 @@ FENCE_MERMAID = "```mermaid"
 def csp_for(*scripts):
     """ビューアの Content-Security-Policy。実行できるスクリプトを、このページのスクリプト（ハッシュで指定）だけに限る。"""
     import base64
-    import hashlib
     sources = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(s.encode("utf-8")).digest()).decode("ascii") + "'" for s in scripts)
     return (f"default-src 'none'; script-src {sources}; style-src 'unsafe-inline'; connect-src 'self'; "
             "base-uri 'none'; form-action 'none'")
@@ -471,7 +510,7 @@ def html_csp(html):
 def render_html(root, editable):
     """ビューアの HTML を作る。本文に Mermaid の図があるとき（編集モードでは常に）、描画ライブラリを同梱する。"""
     import json
-    data = viewer_data(root)
+    data = viewer_data(root, editable=editable)
     template = (Path(__file__).resolve().parent / "viewer_template.html").read_text(encoding="utf-8")
     template = template.replace("__EDITABLE__", "true" if editable else "false")
     lib = ""
@@ -541,17 +580,33 @@ def _write_atomic(path, text):
         raise
 
 
-def save_item(root, id_, status=None, body=None):
+def set_frontmatter_value(head, key, value):
+    """parse_text と同じ空白の扱いで、最後に定義された値を書き換える。"""
+    lines = head.splitlines(keepends=True)
+    for index in range(len(lines) - 2, 0, -1):
+        name, separator, old_value = lines[index].removesuffix("\n").partition(":")
+        if separator and name.strip() == key:
+            content = old_value.lstrip()
+            leading = old_value[:len(old_value) - len(content)] or " "
+            trailing = content[len(content.rstrip()):]
+            lines[index] = f"{name}:{leading}{value}{trailing}\n"
+            break
+    else:
+        lines.insert(-1, f"{key}: {value}\n")
+    return "".join(lines)
+
+
+def save_item(root, id_, status=None, body=None, *, expected_revision=None):
     """状態・本文を更新する。新たな不整合が生じる場合は元に戻す。(ok, errors) を返す。
 
     保存は 1 件ずつ直列に処理する。読んでから書くまでの間にファイルが別の手段で変更されたときは、
     他者の変更を消さないよう、保存せずに競合として報告する。
     """
     with SAVE_LOCK:
-        return _save_item(root, id_, status, body)
+        return _save_item(root, id_, status, body, expected_revision)
 
 
-def _save_item(root, id_, status, body):
+def _save_item(root, id_, status, body, expected_revision):
     items, load_errors = load(root)
     if load_errors:
         return False, load_errors
@@ -566,18 +621,22 @@ def _save_item(root, id_, status, body):
     if body is not None and ("trace:begin" in body or "trace:end" in body):
         return False, ["本文に自動生成ブロックの目印（trace:begin / trace:end）は書けない"]
     old_text = p.read_text(encoding="utf-8")
+    meta, head, old_body = parse_text(old_text)
+    if meta is None:
+        return False, [f"{id_}: frontmatter を読めない"]
+    text, block = split_body(old_body)
+    if expected_revision is not None and expected_revision != body_revision(text):
+        return False, [f"{id_} の本文は画面を開いた後に変更された。入力内容を控え、画面を再読み込みしてから変更を反映する"]
     baseline = set(collect_errors(root))
-    _, head, old_body = parse(p)
     if status is not None:
-        head = re.sub(r"(?m)^x-rm-status: .*$", f"{P}status: {status}", head, count=1)
-        head = re.sub(r"(?m)^status: .*$", f"status: {OKF_STATUS[status]}", head, count=1)
+        head = set_frontmatter_value(head, P + "status", status)
+        head = set_frontmatter_value(head, "status", OKF_STATUS[status])
     new_body = old_body
     if body is not None:
-        text, block = split_body(old_body)
         if body.strip() != text.strip():
-            cur = get(m, "version") or "0"
-            ver = (int(cur) if cur.isdigit() else 0) + 1
-            head = re.sub(r"(?m)^x-rm-version: .*$", f"{P}version: {ver}", head, count=1)
+            cur = get(meta, "version")
+            ver = (int(cur) if isinstance(cur, str) and cur.isdecimal() else 0) + 1
+            head = set_frontmatter_value(head, P + "version", ver)
             new_body = "\n" + body.strip() + ("\n\n" + block if block else "") + "\n"
     new_text = head + new_body
     if new_text == old_text:
@@ -656,11 +715,14 @@ def make_server(root, port):
                 id_, status, body = req.get("id"), req.get("status"), req.get("body")
                 if not isinstance(id_, str) or any(v is not None and not isinstance(v, str) for v in (status, body)):
                     raise ValueError("id は文字列、status と body は文字列または省略にする")
-                ok, errs = save_item(root, id_, status, body)
+                revision = req.get("body_revision")
+                if body is not None and (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)):
+                    raise ValueError("本文を保存するには画面で取得した body_revision が必要")
+                ok, errs = save_item(root, id_, status, body, expected_revision=revision if body is not None else None)
                 code = 200 if ok else 400
                 res = {"ok": ok, "errors": [e.replace(str(root) + os.sep, "") for e in errs]}
                 if ok:
-                    res["data"] = viewer_data(root)
+                    res["data"] = viewer_data(root, editable=True)
             except (ValueError, TypeError, KeyError, AttributeError, TimeoutError) as e:
                 code, res = 400, {"ok": False, "errors": [f"リクエストが不正: {e}"]}
             except Exception as e:   # 書き込み権限・ディスク・想定外の不具合でも、応答なしで接続を切らずに理由を返す

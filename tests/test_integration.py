@@ -248,13 +248,41 @@ class TestIT003EditServer(ServerBase):
     def test_body_change_bumps_the_version_and_keeps_the_links(self):
         self.start_server()
         version = int(re.search(r"^x-rm-version: (\d+)$", self.read("requirements/REQ-001.md"), re.M).group(1))
-        status, body = self.http("POST", "/api/save", {"id": "REQ-001", "body": "## 要求文\n\n結合テストで書き換えた。"})
+        _, page = self.http("GET", "/")
+        data = self.embedded_data(page)
+        revision = next(i["body_revision"] for i in data["items"] if i["id"] == "REQ-001")
+        status, body = self.http("POST", "/api/save", {
+            "id": "REQ-001", "body": "## 要求文\n\n結合テストで書き換えた。", "body_revision": revision,
+        })
         self.assertEqual(status, 200, body)
         text = self.read("requirements/REQ-001.md")
         self.assertIn("結合テストで書き換えた。", text)
         self.assertIn(f"x-rm-version: {version + 1}", text)
         self.assertIn("[GOAL-001 ", text)
         self.assertEqual(self.run_cli("check").returncode, 0)
+
+    def test_stale_body_save_preserves_the_first_edit(self):
+        self.start_server()
+        item_id = "REQ-001"
+        rel = "requirements/REQ-001.md"
+        tabs = [self.embedded_data(self.http("GET", "/")[1]) for _ in range(2)]
+        revisions = [next(i["body_revision"] for i in tab["items"] if i["id"] == item_id) for tab in tabs]
+        self.assertEqual(revisions[0], revisions[1])
+        status, response = self.http("POST", "/api/save", {
+            "id": item_id, "body": "最初の編集。", "body_revision": revisions[0],
+        })
+        self.assertEqual(status, 200, response)
+        saved = self.read(rel)
+        self.assertIn("最初の編集。", saved)
+        status, response = self.http("POST", "/api/save", {
+            "id": item_id, "body": "古い画面での編集。", "body_revision": revisions[1],
+        })
+        self.assertEqual(status, 400)
+        self.assertIn("画面を開いた後に変更", json.loads(response)["errors"][0])
+        self.assertEqual(self.read(rel), saved)
+        status, _ = self.http("POST", "/api/save", {"id": item_id, "body": "版情報のない編集。"})
+        self.assertEqual(status, 400)
+        self.assertEqual(self.read(rel), saved)
 
     def test_rejected_save_returns_400_and_leaves_every_file_unchanged(self):
         self.start_server()
@@ -297,7 +325,11 @@ class TestIT004Git(ServerBase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "初期状態")
         self.start_server()
-        status, body = self.http("POST", "/api/save", {"id": "REQ-002", "status": "承認", "body": "## 要求文\n\n版管理の確認。"})
+        _, page = self.http("GET", "/")
+        revision = next(i["body_revision"] for i in self.embedded_data(page)["items"] if i["id"] == "REQ-002")
+        status, body = self.http("POST", "/api/save", {
+            "id": "REQ-002", "status": "承認", "body": "## 要求文\n\n版管理の確認。", "body_revision": revision,
+        })
         self.assertEqual(status, 200, body)
         changed = self.git("status", "--porcelain").splitlines()
         self.assertEqual(len(changed), 1, changed)

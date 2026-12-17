@@ -245,8 +245,103 @@ class NodeCase(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "node が使えない")
+class TestViewerFilters(NodeCase):
+    def test_column_selection_and_detail_visibility(self):
+        out = self.run_js("""(() => {
+          const panel = document.getElementById('detail');
+          const initiallyHidden = panel.hidden;
+          columnList.onchange({target: {checked: false, value: 'g'}});
+          const table = document.getElementById('view').innerHTML;
+          select('REQ-001');
+          const opened = !panel.hidden && panel.innerHTML.includes('閉じる');
+          select(null);
+          return {initiallyHidden, table, opened, closed: panel.hidden};
+        })()""")
+        self.assertTrue(out['initiallyHidden'] and out['opened'] and out['closed'])
+        self.assertIn('<th>要求</th>', out['table'])
+        self.assertNotIn('<th>目的</th>', out['table'])
+
+    def test_graph_hides_empty_stages_and_fits_both_dimensions(self):
+        out = self.run_js("""(() => {
+          const el = {clientWidth: 639, clientHeight: 300};
+          zoom = 'fit';
+          renderGraph(el);
+          const compact = el.innerHTML;
+          showEmpty.checked = true;
+          renderGraph(el);
+          return {compact, expanded: el.innerHTML};
+        })()""")
+        self.assertNotIn('>変更</text>', out['compact'])
+        self.assertIn('>変更</text>', out['expanded'])
+        for html in out.values():
+            svg = Collector()
+            svg.feed(html)
+            size = {key: float(value) for tag, key, value in svg.attrs
+                    if tag == 'svg' and key in ('width', 'height')}
+            self.assertTrue(0 < size['width'] <= 639)
+            self.assertTrue(0 < size['height'] <= 300)
+
+    def test_matrix_matches_numbered_wishes_and_their_status(self):
+        out = self.run_js("""(() => {
+          const view = document.getElementById('view');
+          q.value = 'wish-001#2';
+          stSel.value = items.get('WISH-001').status;
+          renderMatrix(view);
+          const match = view.innerHTML;
+          stSel.value = '承認';
+          renderMatrix(view);
+          return {match, excluded: view.innerHTML};
+        })()""")
+        self.assertIn('WISH-001#2', out['match'])
+        self.assertNotIn('WISH-001#1<', out['match'])
+        self.assertIn('該当する行がありません', out['excluded'])
+
+    def test_progress_filters_siblings_and_reports_empty_results(self):
+        out = self.run_js("""(() => {
+          const view = document.getElementById('view');
+          q.value = 'SPEC-001';
+          renderProgress(view);
+          const match = view.innerHTML;
+          q.value = 'SPEC-99999';
+          renderProgress(view);
+          return {match, empty: view.innerHTML};
+        })()""")
+        self.assertIn('data-id="SPEC-001"', out['match'])
+        self.assertNotIn('data-id="SPEC-002"', out['match'])
+        self.assertIn('該当する行がありません', out['empty'])
+
+
+@unittest.skipUnless(NODE, "node が使えない")
 class TestEditorKeepsTheDraft(NodeCase):
     """CR-009: 保存に失敗しても、検索欄に入力しても、編集中の本文が消えない"""
+
+    def test_body_save_response_preserves_a_new_editor_and_its_original_revision(self):
+        out = self.run_js("""(async () => {
+          select('REQ-001'); editBody(); draft = '最初の要求の本文';
+          let reply;
+          fetch = () => new Promise(resolve => { reply = resolve; });
+          const pending = save({id: sel, body: draft});
+          select('REQ-002'); editBody(); draft = '次の要求の下書き';
+          const initialRevision = items.get(sel).body_revision;
+          const data = JSON.parse(JSON.stringify(D));
+          data.items.find(i => i.id === sel).body_revision = 'newer revision';
+          reply({json: async () => ({ok: true, data})});
+          await pending;
+          const preserved = editing && draft === '次の要求の下書き';
+          let submitted;
+          fetch = async (_, options) => {
+            submitted = JSON.parse(options.body);
+            return {json: async () => ({ok: false, errors: ['本文が変更されました']})};
+          };
+          await save({id: sel, body: draft});
+          return {preserved, initialRevision, submitted, draft, editing};
+        })()""")
+        self.assertTrue(out["preserved"])
+        self.assertRegex(out["initialRevision"], r"^[0-9a-f]{64}$")
+        self.assertEqual(out["submitted"]["body_revision"], out["initialRevision"])
+        self.assertEqual(out["submitted"]["id"], "REQ-002")
+        self.assertEqual(out["draft"], "次の要求の下書き")
+        self.assertTrue(out["editing"])
 
     def test_draft_is_shown_in_the_editor_and_survives_a_failed_save(self):
         out = self.run_js("""(async () => {

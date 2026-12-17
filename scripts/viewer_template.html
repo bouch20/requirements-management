@@ -24,14 +24,58 @@ header h1 { font-size: 16px; margin: 0 8px 0 0; }
 .tabs button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
 input, select { padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); font: inherit; }
 input[type=search] { width: 220px; }
-#summary { color: var(--muted); font-size: 12px; margin-left: auto; }
-#summary b { color: var(--gap-fg); }
-main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; height: calc(100vh - 54px); }
+#summary { display:flex; gap:14px; font-size:13px; align-items:center; flex-wrap:wrap; }
+#summary span, #gaps span { white-space:nowrap; }
+#summary b { margin-left:5px; }
+#gaps { position:relative; margin-right:auto; }
+#gaps summary { cursor:pointer; font-weight:600; color:var(--gap-fg); }
+.popover { position:absolute; top:calc(100% + 8px); padding:14px; z-index:8; background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:0 6px 24px #142b4920; display:grid; grid-template-columns:1fr 1fr; gap:10px 16px; width:min(350px,92vw); max-height:50dvh; overflow:auto; }
+#gaps .popover { left:0; }
+#gaps b { float:right; }
+#columns .popover { right:0; }
+#columns { position:relative; }
+#columns summary, button { cursor:pointer; border:1px solid var(--line); background:var(--panel); color:var(--fg); border-radius:6px; padding:5px 10px; font:inherit; }
+button:hover, #columns summary:hover { color:var(--accent); }
+.controls { display:flex; gap:8px; align-items:center; font-size:13px; }
+[hidden] { display:none!important; }
+.toolbar { width:100%; display:flex; align-items:center; gap:18px; flex-wrap:wrap; border-top:1px solid var(--line); padding-top:9px; }
+body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+header { flex: none; }
+main:has(#detail[hidden]) { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 380px; }
 #view { overflow: auto; padding: 16px; min-width: 0; }
 #detail { overflow: auto; padding: 16px; background: var(--panel); border-left: 1px solid var(--line); }
-table { border-collapse: collapse; width: 100%; background: var(--panel); }
-th, td { border: 1px solid var(--line); padding: 6px 8px; vertical-align: top; text-align: left; }
-th { background: var(--bg); position: sticky; top: 0; }
+table { border-collapse: separate; border-spacing:0; width: 100%; background: var(--panel); }
+th, td { border:solid var(--line); border-width:0 1px 1px 0; padding:10px; vertical-align: top; text-align: left; }
+th { background: var(--bg); position: sticky; top: 0; z-index:2; white-space:nowrap; border-top-width:1px; }
+#view:has(.matrix) { padding:0; }
+#view:has(.matrix) p { margin:8px 16px; }
+.matrix { font-size:13px; }
+.matrix tr > :first-child { position:sticky; left:0; background:var(--panel); width:clamp(135px,18vw,245px); min-width:clamp(135px,18vw,245px); box-shadow:2px 0 5px #142b4912; z-index:1; border-left-width:1px; }
+.matrix tr > th:first-child { z-index:3; background:var(--bg); }
+.matrix .cell { min-width:145px; }
+.matrix .cell + .cell { margin-top:8px; }
+.matrix .title { display:block; margin-top:4px; }
+.matrix tr:hover td:not(.gap), .matrix tr:has(.sel) td:not(.gap) { background:color-mix(in srgb,var(--panel),var(--accent) 10%); }
+.matrix tr:hover .gap, .matrix tr:has(.sel) .gap { background:color-mix(in srgb,var(--gap),var(--gap-fg) 10%); }
+.matrix tr > td:first-child.gap { background:var(--gap); }
+.matrix tr > td:first-child.cell { min-width:clamp(135px,18vw,245px); }
+#view > svg { display:block; }
+#view > svg .node:hover rect { stroke:var(--accent)!important; stroke-width:3px; }
+#view > svg .node:hover { opacity:1; }
+
+.matrix .ref,.id,.status { white-space:nowrap; }
+.status { color:var(--muted); font-size:12px; display:inline-block; margin-left:6px; }
+.matrix td.gap { text-align:center; white-space:nowrap; font-weight:500; }
+.matrix .sel { outline:2px solid var(--accent); outline-offset:-2px; }
+.vmodel { max-width:1040px; margin:14px auto 22px; }
+.pair { display:flex; align-items:center; margin:6px calc(var(--depth) * max(0px, (100% - 370px) / 8)); }
+.pair::before { content:""; flex:1; border-top:1px dashed var(--muted); min-width:8px; }
+.stage { width:min(48%,180px); background:var(--panel); border:1px solid var(--line); border-left:4px solid var(--coverage); border-radius:6px; padding:6px 9px; font-size:13px; }
+.stage:first-child { order:-1; }
+.stage b { float:right; }
+.stage span { display:block; color:var(--muted); font-size:12px; }
+
 td.gap { background: var(--gap); color: var(--gap-fg); font-weight: 600; }
 td.cell { cursor: pointer; } td.cell:hover { outline: 2px solid var(--accent); outline-offset: -2px; }
 td.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -41,15 +85,21 @@ td.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
 a.ref { color: var(--accent); cursor: pointer; text-decoration: none; } a.ref:hover { text-decoration: underline; }
 svg text { font-family: inherit; pointer-events: none; }
 .node { cursor: pointer; } .node rect { fill: var(--panel); stroke-width: 2; }
-.node.dim, .edge.dim { opacity: .15; } .node.sel rect { stroke-width: 4; }
+.node.dim { opacity:.65; } .node.dim rect { stroke:var(--line)!important; } .edge.dim { opacity:.28; } .node.sel rect { stroke-width: 4; }
 .edge { fill: none; stroke: var(--muted); stroke-width: 1.3; } .edge.hl { stroke: var(--accent); stroke-width: 2.4; }
 .edge.aux { stroke-dasharray: 5 4; stroke: var(--CHG); }
 .colhead { font-size: 12px; fill: var(--muted); font-weight: 600; }
 #detail h2 { font-size: 16px; margin: 4px 0 8px; }
 #detail dl { display: grid; grid-template-columns: 90px 1fr; gap: 2px 8px; margin: 8px 0; font-size: 13px; }
 #detail dt { color: var(--muted); } #detail dd { margin: 0; }
-#detail h3 { font-size: 13px; margin: 16px 0 4px; color: var(--muted); border-bottom: 1px solid var(--line); }
-#detail ul { margin: 4px 0; padding-left: 20px; }
+#detail h3 { font-size: 14px; margin: 22px 0 8px; padding-left:9px; border-left:3px solid var(--accent); }
+#detail ul, #detail dl { background:var(--bg); padding:12px; border-radius:8px; list-style:none; }
+#detail li + li { margin-top:8px; }
+#detail { overflow-wrap:anywhere; }
+#detail .body { padding-top:4px; }
+.detail-head { position:sticky; top:-16px; background:var(--panel); padding:8px 0; display:flex; align-items:center; gap:6px; }
+.detail-head button { margin-left:auto; font-size:12px; }
+
 .body h1, .body h2 { font-size: 14px; margin: 12px 0 4px; } .body p { margin: 6px 0; }
 .body code { background: var(--bg); padding: 0 4px; border-radius: 3px; }
 .empty { color: var(--muted); }
@@ -62,7 +112,22 @@ tr.reqrow td { background: var(--bg); font-weight: 600; }
 .diagram svg { max-width: 100%; height: auto; } .diagram details { margin-top: 4px; font-size: 12px; } .diagram summary { cursor: pointer; color: var(--muted, #667085); }
 .err { color: var(--gap-fg); background: var(--gap); padding: 6px 8px; border-radius: 6px; font-size: 12px; }
 button { cursor: pointer; }
-@media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } #detail { border-left: 0; border-top: 1px solid var(--line); } }
+@media (max-width: 900px) {
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  #detail { border-left: 0; border-top: 1px solid var(--line);  }
+  #detail .empty { margin: 0; }
+  header, .toolbar { gap:8px; }
+  #summary { gap:8px; font-size:12px; }
+  .popover { position:fixed; top:24dvh; left:4vw!important; right:auto!important; }
+  .controls { flex-wrap:wrap; gap:5px; }
+  #detail { max-height:min(43dvh, max(120px, 100dvh - 430px)); }
+  #view { padding:10px; }
+  .controls button { padding:5px 7px; }
+  .vmodel { margin:6px auto 14px; }
+  .pair { margin-block:4px; }
+  .stage { padding:3px 7px; line-height:1.35; }
+  #view > h3 + .st { margin:4px 0; }
+}
 </style>
 </head>
 <body>
@@ -71,10 +136,22 @@ button { cursor: pointer; }
   <div class="tabs"><button id="tab-matrix" class="on">トレース表</button><button id="tab-graph">グラフ</button><button id="tab-progress">実装状況</button></div>
   <input id="q" type="search" placeholder="ID・タイトル・本文を検索">
   <select id="st"><option value="">状態: すべて</option></select>
-  <span id="summary"></span>
+  <div class="toolbar">
+    <div id="summary"></div>
+    <details id="gaps"><summary id="gap-count"></summary><div class="popover" id="gap-list"></div></details>
+    <details id="columns"><summary>表示列</summary><div class="popover" id="column-list"></div></details>
+    <div class="controls" id="graph-tools" hidden>
+      <label><input type="checkbox" id="show-empty">空の工程を表示</label>
+      <button id="smaller" aria-label="縮小">−</button><button id="scale" title="等倍に戻す">100%</button><button id="larger" aria-label="拡大">＋</button>
+      <button id="fit-width">幅に合わせる</button><button id="fit">全体表示</button>
+    </div>
+  </div>
 </header>
 <main>
-  <section id="view"></section>
+  <section id="view">
+    <p>サンプルを見るには、リポジトリのルートで次のコマンドを実行し、生成された <code>site/feedback-tool.html</code> を開いてください。</p>
+    <pre>python3 scripts/trace.py build --root examples/feedback-tool --out site/feedback-tool.html</pre>
+  </section>
   <aside id="detail"><p class="empty">項目を選ぶと詳細を表示します。</p></aside>
 </main>
 __MERMAID__<script id="data" type="application/json">__DATA__</script>
@@ -104,9 +181,14 @@ function fillStatusFilter() {
   stSel.value = [...stSel.options].some(o => o.value === cur) ? cur : '';
 }
 fillStatusFilter();
-function pass(i) {
+function pass(i, ref = '') {
+  if (!i) return false;
   if (stSel.value && i.status !== stSel.value) return false;
   const t = q.value.trim().toLowerCase();
+  if (/^wish-\d+#\d+$/.test(t)) {
+    if (ref) return ref.toLowerCase() === t;
+    return i.prefix === 'WISH' && i.id.toLowerCase() === t.split('#')[0];
+  }
   return !t || (i.id + ' ' + i.title + ' ' + i.body).toLowerCase().includes(t);
 }
 const filtering = () => q.value.trim() || stSel.value;
@@ -129,98 +211,142 @@ function summary() {
   const cnt = k => new Set(rows.filter(r => r.s && !r[k].length).map(r => r.s)).size;
   const noAt = new Set(rows.filter(r => r.r && !r.at.length).map(r => r.r)).size;  // 受入テストは要求に対するもの
   const noSpec = new Set(rows.filter(r => r.r && !r.s).map(r => r.r)).size;
-  document.getElementById('summary').innerHTML =
-    `要望 ${n('WISH')} / 目的 ${n('GOAL')} / 要求 ${n('REQ')} / 要件 ${n('SPEC')}　` +
-    `未対応: 要件なしの要求 <b>${noSpec}</b>、要件のうち ` + LV.filter(([k]) => k !== 'at').map(([k, l]) => `${l}なし <b>${cnt(k)}</b>`).join('、') + `、受入テストのない要求 <b>${noAt}</b>`;
+  const counts = [['要望','WISH'], ['目的','GOAL'], ['要求','REQ'], ['要件','SPEC']];
+  document.getElementById('summary').innerHTML = counts.map(([label, key]) =>
+    `<span>${label}<b>${n(key)}</b></span>`).join('');
+  const gaps = [['要件', noSpec], ...LV.map(([key, label]) => [label, key === 'at' ? noAt : cnt(key)])];
+  const gapCount = document.getElementById('gap-count');
+  const missing = gaps.filter(([, count]) => count).length;
+  gapCount.textContent = `未対応 ${missing} 工程`;
+  gapCount.style.color = missing ? 'var(--gap-fg)' : 'var(--muted)';
+  document.getElementById('gap-list').innerHTML = gaps.map(([label, count]) =>
+    `<span>${label}なし <b>${count}</b></span>`).join('');
 }
 
 // ---- トレース表
+const columns = [['wishes','要望'], ['g','目的'], ['s','要件'], ...LV];
+const hiddenColumns = new Set();
+const columnList = document.getElementById('column-list');
+columnList.innerHTML = columns.map(([key, label]) =>
+  `<label><input type="checkbox" value="${key}" checked> ${label}</label>`).join('');
+columnList.onchange = e => {
+  if (e.target.checked) hiddenColumns.delete(e.target.value);
+  else hiddenColumns.add(e.target.value);
+  renderView();
+};
 function cellOf(id) {
   const i = items.get(id);
-  return `<span class="id" data-id="${esc(id)}" style="cursor:pointer">${esc(id)}</span> ${esc(i.title)} <span class="st">${esc(i.status)}</span>`;
+  return `<span class="id" data-id="${esc(id)}" style="cursor:pointer">${esc(id)}</span> <span class="status">${esc(i.status)}</span><span class="title">${esc(i.title)}</span>`;
 }
 function renderMatrix(el) {
   const one = id => id ? `<td class="cell${sel === id ? ' sel' : ''}" data-id="${esc(id)}">${cellOf(id)}</td>` : '<td class="gap">未対応</td>';
   const many = ids => ids.length ? `<td>${ids.map(id => `<div class="cell${sel === id ? ' sel' : ''}" data-id="${esc(id)}" style="cursor:pointer">${cellOf(id)}</div>`).join('')}</td>` : '<td class="gap">未対応</td>';
-  const rows = D.rows.filter(r => !filtering() || [r.g, r.r, r.s, ...LV.flatMap(([k]) => r[k])].some(id => id && pass(items.get(id))));
-  let h = '<table style="min-width:1700px"><thead><tr><th>要望</th><th>目的</th><th>要求</th><th>要件</th>' + LV.map(([, l]) => `<th>${l}</th>`).join('') + '</tr></thead><tbody>';
+  const rows = D.rows.filter(r => !filtering() ||
+    r.wishes.some(ref => pass(items.get(ref.split('#')[0]), ref)) ||
+    [r.g, r.r, r.s, ...LV.flatMap(([k]) => r[k])].some(id => pass(items.get(id))));
+  const visible = columns.filter(([key]) => !hiddenColumns.has(key));
+  let h = '<table class="matrix"><thead><tr><th>要求</th>' +
+    visible.map(([, label]) => `<th>${label}</th>`).join('') + '</tr></thead><tbody>';
   rows.forEach(r => {
-    const w = r.wishes.length ? r.wishes.map(x => `<a class="ref" data-id="${esc(x.split('#')[0])}">${esc(x)}</a>`).join('<br>') : '-';
-    h += `<tr><td>${w}</td>${one(r.g)}${one(r.r)}${one(r.s)}${LV.map(([k]) => many(r[k])).join('')}</tr>`;
+    const cells = visible.map(([key]) => {
+      if (key === 'wishes') {
+        const links = r.wishes.map(ref => `<a class="ref" data-id="${esc(ref.split('#')[0])}">${esc(ref)}</a>`);
+        return `<td>${links.join('<br>') || '−'}</td>`;
+      }
+      return Array.isArray(r[key]) ? many(r[key]) : one(r[key]);
+    });
+    h += `<tr>${one(r.r)}${cells.join('')}</tr>`;
   });
-  el.innerHTML = h + '</tbody></table>' + (rows.length ? '' : '<p class="empty">該当する行がありません。</p>');
+  el.innerHTML = resultCount(rows.length, D.rows.length) + h + '</tbody></table>';
+}
+
+function resultCount(count, total) {
+  if (!count) return '<p class="empty">該当する行がありません。</p>';
+  return filtering() ? `<p class="st">全 ${total} 行中 ${count} 行を表示</p>` : '';
 }
 
 // ---- 実装状況
 const IMPL_CLASS = {'実装済': 'b-ok', '一部': 'b-part', '未実装': 'b-no'};
 const TEST_CLASS = {'検証済': 'b-ok', '未検証': 'b-part', 'なし': 'b-no'};
 function renderV() {
-  const W = 140, H = 54, GX = 10, GY = 36;
-  const pos = {REQ: [0, 0], SPEC: [1, 1], BD: [2, 2], DD: [3, 3], CODE: [4, 4], CR: [5, 4], UT: [6, 3], IT: [7, 2], ST: [8, 1], AT: [9, 0]};
-  const lv = Object.fromEntries(D.vmodel.levels.map(l => [l.prefix, l]));
-  const pairOf = c => D.vmodel.pairs.find(p => p.child === c);
-  const xy = p => [10 + pos[p][0] * (W + GX), 10 + pos[p][1] * (H + GY)];
-  const color = p => !p || !p.total ? 'var(--line)' : p.covered === p.total ? '#12b76a' : p.covered === 0 ? 'var(--gap-fg)' : '#f79009';
-  let s = `<svg viewBox="0 0 ${20 + 10 * (W + GX)} ${20 + 5 * (H + GY) - GY + 10}" style="width:100%;max-width:1400px">`;
-  // 左右の対応（点線）と前後の矢印
-  [['REQ', 'AT'], ['SPEC', 'ST'], ['BD', 'IT'], ['DD', 'UT']].forEach(([a, b]) => {
-    const [x1, y1] = xy(a), [x2, y2] = xy(b);
-    s += `<line x1="${x1 + W}" y1="${y1 + H / 2}" x2="${x2}" y2="${y2 + H / 2}" stroke="var(--muted)" stroke-dasharray="5 4"/>`;
-  });
-  [['REQ', 'SPEC'], ['SPEC', 'BD'], ['BD', 'DD'], ['DD', 'CODE'], ['CODE', 'CR']].forEach(([a, b]) => {
-    const [x1, y1] = xy(a), [x2, y2] = xy(b);
-    s += `<line x1="${x1 + W / 2}" y1="${y1 + H}" x2="${x2 + (a === 'CODE' ? 0 : W / 2)}" y2="${a === 'CODE' ? y2 + H / 2 : y2}" stroke="var(--muted)" stroke-width="1.5"/>`;
-  });
-  Object.keys(pos).forEach(p => {
-    const [x, y] = xy(p), pr = pairOf(p), l = lv[p];
-    const note = pr ? `${lv[pr.parent].label}の ${pr.covered}/${pr.total} に対応` : '（最上段）';
-    s += `<g><rect x="${x}" y="${y}" width="${W}" height="${H}" rx="8" fill="var(--panel)" stroke="${color(pr)}" stroke-width="2.5"/>` +
-         `<text x="${x + 10}" y="${y + 21}" font-size="13" font-weight="700" fill="${COL[p]}">${l.label}</text>` +
-         `<text x="${x + W - 10}" y="${y + 21}" font-size="13" text-anchor="end" fill="var(--fg)">${l.count} 件</text>` +
-         `<text x="${x + 10}" y="${y + 42}" font-size="11" fill="var(--muted)">${note}</text></g>`;
-  });
-  return s + '</svg>';
+  const levels = Object.fromEntries(D.vmodel.levels.map(level => [level.prefix, level]));
+  function stage(key) {
+    const level = levels[key];
+    const pair = D.vmodel.pairs.find(p => p.child === key);
+    let color = 'var(--line)', note = '最上段';
+    if (pair) {
+      note = pair.total ? `${levels[pair.parent].label} ${pair.covered}/${pair.total} に対応` : '対象なし';
+      if (pair.total) color = pair.covered === pair.total ? '#12b76a' : pair.covered ? '#f79009' : 'var(--gap-fg)';
+    }
+    return `<div class="stage" style="--coverage:${color}"><b>${level.count} 件</b>${level.label}<span>${note}</span></div>`;
+  }
+  const pairs = [['REQ','AT'], ['SPEC','ST'], ['BD','IT'], ['DD','UT'], ['CODE','CR']];
+  return '<div class="vmodel">' + pairs.map(([left, right], depth) =>
+    `<div class="pair" style="--depth:${depth}">${stage(left)}${stage(right)}</div>`).join('') + '</div>';
 }
 function renderProgress(el) {
   const pr = D.progress, badge = (s, m) => `<span class="badge ${m[s] || ''}">${esc(s)}</span>`;
-  const list = ids => ids.length ? ids.map(id => `<div><a class="ref" data-id="${esc(id)}"><span class="id">${esc(id)}</span> ${esc(items.get(id).title)}</a> <span class="st">${esc(items.get(id).status)}</span></div>`).join('') : '<span class="badge b-no">なし</span>';
+  const list = ids => ids.length ? ids.map(id => `<div><a class="ref" data-id="${esc(id)}"><span class="id">${esc(id)}</span> ${esc(items.get(id).title)}</a> <span class="status">${esc(items.get(id).status)}</span></div>`).join('') : '<span class="badge b-no">なし</span>';
   const total = Object.values(pr.specs), c = k => total.filter(s => s.impl === k).length;
-  let h = '<h3 style="margin:0 0 4px">V 字の各段</h3><p class="st">枠の色: 緑=前後の段への対応がすべてある / 黄=一部 / 赤=1 件もない。点線は、対応する左右の段（要求↔受入テスト、要件↔システムテスト、基本設計↔結合テスト、詳細設計↔単体テスト）。底はコード↔コードレビュー。リンクは、この前後の段どうしにだけ張れます。</p>' + renderV() +
+  let h = '<h3 style="margin:0">V 字の各段</h3><p class="st">対応状況　緑：すべて　黄：一部　赤：未対応　灰：対象なし・最上段</p>' + renderV() +
     `<p>要件 ${total.length} 件: 実装済 <b>${c('実装済')}</b> / 一部 <b>${c('一部')}</b> / 未実装 <b>${c('未実装')}</b></p>` +
     '<p class="st">実装状況は、要件 → 基本設計 → 詳細設計 → コードの記録から自動で集計します（下位がすべて実装済なら実装済）。検証状況は、対象の項目すべてに確認するものがあり、すべて検証済になって初めて検証済です。</p>' +
-    '<table style="min-width:1300px"><thead><tr><th>要件</th><th>基本設計</th><th>詳細設計</th><th>コード</th><th>実装</th><th>コードレビュー</th><th>単体</th><th>結合</th><th>システム</th></tr></thead><tbody>';
+    '<div style="overflow:auto"><table style="min-width:1000px"><thead><tr><th>要件</th><th>基本設計</th><th>詳細設計</th><th>コード</th><th>実装</th><th>コードレビュー</th><th>単体</th><th>結合</th><th>システム</th></tr></thead><tbody>';
+  let shown = 0, rowCount = 0;
   Object.entries(pr.reqs).forEach(([r, info]) => {
-    if (filtering() && !pass(items.get(r)) && !info.specs.some(s => pass(items.get(s)))) return;
+    rowCount += info.specs.length || 1;
+    const matchRequest = !filtering() || pass(items.get(r));
+    const visible = matchRequest ? info.specs : info.specs.filter(s => {
+      const sp = pr.specs[s];
+      return [s, ...sp.bd, ...sp.dd, ...sp.code].some(id => pass(items.get(id)));
+    });
+    if (!matchRequest && !visible.length) return;
+    shown += visible.length || 1;
     const im = info.impl;
     h += `<tr class="reqrow"><td colspan="9"><a class="ref" data-id="${esc(r)}"><span class="id">${esc(r)}</span> ${esc(items.get(r).title)}</a>　` +
          `<span class="st">要件 ${info.specs.length} 件: 実装済 ${im['実装済']} / 一部 ${im['一部']} / 未実装 ${im['未実装']}、システムテスト検証済 ${info.st['検証済']}/${info.specs.length}、受入テスト（要求に対する）: ${badge(info.at, TEST_CLASS)}</span></td></tr>`;
     if (!info.specs.length) h += '<tr><td class="gap" colspan="9">要件なし</td></tr>';
-    info.specs.forEach(s => {
+    visible.forEach(s => {
       const sp = pr.specs[s], v = sp.verif;
       const bds = sp.bd.length ? sp.bd.map(d => `<div>${cellOf(d)} ${badge(sp.bd_state[d], IMPL_CLASS)}</div>`).join('') : '<span class="badge b-no">なし</span>';
       h += `<tr><td><a class="ref" data-id="${esc(s)}"><span class="id">${esc(s)}</span> ${esc(items.get(s).title)}</a></td><td>${bds}</td><td>${list(sp.dd)}</td><td>${list(sp.code)}</td>` +
            `<td>${badge(sp.impl, IMPL_CLASS)}</td><td>${badge(v.cr, TEST_CLASS)}</td><td>${badge(v.ut, TEST_CLASS)}</td><td>${badge(v.it, TEST_CLASS)}</td><td>${badge(v.st, TEST_CLASS)}</td></tr>`;
     });
   });
-  el.innerHTML = h + '</tbody></table>';
+  el.innerHTML = resultCount(shown, rowCount) + h + '</tbody></table></div>';
 }
 
 // ---- グラフ
 const COLS = [['WISH', 'GOAL'], ['REQ'], ['SPEC'], ['BD'], ['DD'], ['CODE'], ['CR'], ['UT'], ['IT'], ['ST'], ['AT'], ['CHG']], HEAD = ['要望記録 / 目的', '要求', '要件', '基本設計', '詳細設計', 'コード', 'コードレビュー', '単体テスト', '結合テスト', 'システムテスト', '受入テスト', '変更'];
 const NW = 170, NH = 46, GAPY = 12, GAPX = 36, TOP = 30;
 function trunc(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+let zoom = 1, graphScale = 1;
+const showEmpty = document.getElementById('show-empty');
 function renderGraph(el) {
   const pos = new Map();
   let maxY = 0;
-  COLS.forEach((ps, c) => {
+  const stages = COLS.filter(ps => showEmpty.checked || D.items.some(i => ps.includes(i.prefix)));
+  stages.forEach((ps, c) => {
     const list = D.items.filter(i => ps.includes(i.prefix)).sort((a, b) => ps.indexOf(a.prefix) - ps.indexOf(b.prefix) || a.id.localeCompare(b.id));
     list.forEach((i, k) => { pos.set(i.id, {x: 10 + c * (NW + GAPX), y: TOP + k * (NH + GAPY)}); maxY = Math.max(maxY, TOP + (k + 1) * (NH + GAPY)); });
   });
   const hl = sel ? new Set([sel, ...walk(sel, parents, new Set()), ...walk(sel, children, new Set())]) : null;
   const auxHl = sel ? new Set(D.edges.filter(e => e.kind !== 'trace' && (e.s === sel || e.t === sel)).flatMap(e => [e.s, e.t])) : new Set();
-  const w = 10 + COLS.length * (NW + GAPX);
-  let s = `<svg width="${w}" height="${maxY + 10}" viewBox="0 0 ${w} ${maxY + 10}">`;
-  HEAD.forEach((t, c) => { s += `<text class="colhead" x="${10 + c * (NW + GAPX)}" y="16">${t}</text>`; });
+  if (!stages.length) {
+    el.innerHTML = '<p class="empty">表示する項目がありません。</p>';
+    return;
+  }
+  const w = 20 + stages.length * (NW + GAPX) - GAPX, height = Math.max(TOP, maxY) + 10;
+  const widthScale = (el.clientWidth - 34) / w;
+  const heightScale = Math.max(1, el.clientHeight - 34) / height;
+  if (zoom === 'fit') graphScale = Math.min(1, widthScale, heightScale);
+  else if (zoom === 'width') graphScale = Math.min(2, widthScale);
+  else graphScale = zoom;
+  document.getElementById('scale').textContent = Math.round(graphScale * 100) + '%';
+  let s = `<svg width="${w * graphScale}" height="${height * graphScale}" viewBox="0 0 ${w} ${height}">`;
+  stages.forEach((ps, c) => {
+    s += `<text class="colhead" x="${10 + c * (NW + GAPX)}" y="16">${HEAD[COLS.indexOf(ps)]}</text>`;
+  });
   D.edges.forEach(e => {
     const a = pos.get(e.s), b = pos.get(e.t);
     if (!a || !b) return;
@@ -240,8 +366,22 @@ function renderGraph(el) {
          `<text x="${NW - 8}" y="18" font-size="10" text-anchor="end" fill="var(--muted)">${esc(i.status)}</text>` +
          `<text x="8" y="36" font-size="12" fill="var(--fg)">${esc(trunc(i.title, 12))}</text></g>`;
   });
-  el.innerHTML = '<p class="st">ノードをクリックすると、上流（要望・目的）と下流（V 字の各段）を強調します。変更記録を選ぶと、影響を受ける項目への点線を表示します。</p>' + s + '</svg>';
+  el.innerHTML = s + '</svg>';
+  if (sel) {
+    const selected = el.querySelector('.node.sel');
+    if (selected) selected.scrollIntoView({block:'nearest', inline:'nearest'});
+  }
 }
+function setZoom(value) {
+  zoom = value;
+  renderView();
+}
+document.getElementById('fit').onclick = () => setZoom('fit');
+document.getElementById('fit-width').onclick = () => setZoom('width');
+document.getElementById('scale').onclick = () => setZoom(1);
+document.getElementById('larger').onclick = () => setZoom(Math.min(2, graphScale + 0.1));
+document.getElementById('smaller').onclick = () => setZoom(Math.min(graphScale, Math.max(0.1, graphScale - 0.1)));
+showEmpty.onchange = renderView;
 
 // ---- 詳細
 // ---- Mermaid の図（本文の ```mermaid ブロック。ライブラリは HTML に同梱される）
@@ -320,6 +460,22 @@ function md(text) {
 }
 const refLink = id => `<a class="ref" data-id="${esc(id)}"><span class="id">${esc(id)}</span> ${esc((items.get(id) || {}).title || '')}</a>`;
 let editing = false, message = '', draft = null, saving = false;  // draft: 編集中の本文（保存に失敗しても、再描画しても失わない）
+let editSession = 0, draftRevision = null, savingEditor = null;
+function editBody() {
+  const item = items.get(sel);
+  editSession++;
+  editing = true;
+  message = '';
+  draft = item.body;
+  draftRevision = item.body_revision;
+  renderDetail();
+}
+function closeEditor() {
+  editSession++;
+  editing = false;
+  draft = draftRevision = null;
+  message = '';
+}
 function statusControl(i) {
   if (!EDITABLE) return '';
   const opts = (D.statuses[i.prefix] || []).map(s => `<option${s === i.status ? ' selected' : ''}>${esc(s)}</option>`).join('');
@@ -328,31 +484,42 @@ function statusControl(i) {
 function bodyControl(i) {
   if (!EDITABLE) return `<h3>本文</h3><div class="body">${md(i.body)}</div>`;
   if (!editing) return `<h3>本文 <button id="edit-body">編集</button></h3><div class="body">${md(i.body)}</div>`;
-  return `<h3>本文を編集（Markdown）</h3><textarea id="body-edit" rows="16" style="width:100%;font:12px/1.5 ui-monospace,Menlo,monospace">${esc(draft === null ? i.body : draft)}</textarea>` +
+  return `<h3>本文を編集（Markdown）</h3><textarea id="body-edit" rows="16"${savingEditor === editSession ? ' readonly' : ''} style="width:100%;font:12px/1.5 ui-monospace,Menlo,monospace">${esc(draft === null ? i.body : draft)}</textarea>` +
          `<p><button id="save-body" data-id="${esc(i.id)}"${saving ? ' disabled' : ''}>保存</button> <button id="cancel-body">キャンセル</button></p>` +
          `<p class="st">保存すると版（x-rm-version）が 1 上がります。「関連」リンクは自動生成のため、ここには表示されません。</p>`;
 }
 async function save(payload) {
   if (saving) return;
-  saving = true; render();
   const target = payload.id;
+  const withBody = payload.body !== undefined;
+  const session = editSession;
+  const stillCurrent = () => sel === target && (!withBody || editSession === session);
+  if (withBody) {
+    payload = {...payload, body_revision: draftRevision};
+    savingEditor = session;
+  }
+  saving = true; render();
   try {
     const res = await fetch('/api/save', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
     const j = await res.json().catch(() => ({ok: false, errors: ['サーバの応答を読めませんでした']}));
     if (j.ok) { D = j.data; items = new Map(D.items.map(x => [x.id, x])); indexEdges(); fillStatusFilter(); summary();
-      if (payload.body !== undefined) { editing = false; draft = null; }   // 状態だけの保存では、編集中の本文を消さない
-      message = '';
-    } else if (sel === target) message = j.errors.join('\n');              // 保存の途中で別の項目に移っていたら、その画面にエラーを出さない
+      if (stillCurrent()) {
+        if (withBody) closeEditor();
+        message = '';
+      }
+    } else if (stillCurrent()) message = j.errors.join('\n');
   } catch (e) {
-    if (sel === target) message = 'サーバに接続できませんでした（serve が止まっていないか確認してください）。入力した内容は、この画面に残っています。';
+    if (stillCurrent()) message = 'サーバに接続できませんでした（serve が止まっていないか確認してください）。入力した内容は、この画面に残っています。';
   } finally {
     saving = false;
+    savingEditor = null;
   }
   render();
 }
 function renderDetail() {
   const el = document.getElementById('detail');
   diagrams.length = 0;
+  el.hidden = !sel;
   if (!sel) { el.innerHTML = '<p class="empty">項目を選ぶと詳細を表示します。</p>'; return; }
   const i = items.get(sel);
   const dl = Object.entries(i.fields).filter(([k]) => !SKIP.has(k)).map(([k, v]) => `<dt>${esc(LABEL[k] || k)}</dt><dd>${esc(v)}</dd>`).join('');
@@ -361,7 +528,7 @@ function renderDetail() {
   const rev = D.edges.filter(e => e.kind === 'affects' && e.t === sel).map(e => ['この項目を対象とする変更', e.s]);
   const wishRefs = D.edges.filter(e => e.kind === 'trace' && e.t === sel && e.ref && e.ref.includes('#')).map(e => e.ref);
   const section = (t, ids) => ids.length ? `<h3>${t}</h3><ul>${ids.map(x => `<li>${refLink(x)}</li>`).join('')}</ul>` : '';
-  el.innerHTML = `<div>${chip(i.prefix)}<span class="id">${esc(i.id)}</span></div><h2>${esc(i.title)}</h2><dl>${dl}</dl>` +
+  el.innerHTML = `<div class="detail-head">${chip(i.prefix)}<span class="id">${esc(i.id)}</span><button id="close-detail">閉じる</button></div><h2>${esc(i.title)}</h2><dl>${dl}</dl>` +
     (wishRefs.length ? `<h3>参照している要望の項目</h3><p>${wishRefs.map(esc).join('、')}</p>` : '') +
     section('上流（この項目の根拠）', up) + section('下流（この項目から導かれる項目）', down) +
     [...new Set(aux.map(a => a[0]))].map(l => section(l, aux.filter(a => a[0] === l).map(a => a[1]))).join('') +
@@ -373,13 +540,32 @@ function renderDetail() {
 
 // ---- 描画・イベント
 function renderView() {
+  document.getElementById('columns').hidden = view !== 'matrix';
+  document.getElementById('graph-tools').hidden = view !== 'graph';
   ({matrix: renderMatrix, graph: renderGraph, progress: renderProgress}[view])(document.getElementById('view'));
 }
-function render() { renderView(); renderDetail(); }
-function select(id) { if (id !== sel) { editing = false; message = ''; draft = null; } sel = items.has(id) ? id : null; if (sel) history.replaceState(null, '', '#' + sel); render(); }
+function render() { renderDetail(); renderView(); }
+function select(id) {
+  if (id !== sel) {
+    closeEditor();
+    document.getElementById('detail').scrollTop = 0;
+  }
+  sel = items.has(id) ? id : null;
+  if (sel) history.replaceState(null, '', '#' + sel);
+  render();
+}
 document.addEventListener('click', e => {
-  if (e.target.id === 'edit-body') { editing = true; message = ''; draft = items.get(sel).body; return renderDetail(); }
-  if (e.target.id === 'cancel-body') { editing = false; message = ''; draft = null; return renderDetail(); }
+  for (const id of ['columns', 'gaps']) {
+    const menu = document.getElementById(id);
+    if (!menu.contains(e.target)) menu.open = false;
+  }
+  if (e.target.id === 'close-detail') {
+    if (editing && draft !== items.get(sel).body && !confirm('下書きを破棄して閉じますか？')) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    return select(null);
+  }
+  if (e.target.id === 'edit-body') return editBody();
+  if (e.target.id === 'cancel-body') { closeEditor(); return renderDetail(); }
   if (e.target.id === 'save-body') { draft = document.getElementById('body-edit').value; return save({id: e.target.dataset.id, body: draft}); }
   if (e.target.closest('textarea, select')) return;
   const t = e.target.closest('[data-id]');
@@ -396,6 +582,11 @@ document.addEventListener('change', e => {
   render();
 });
 q.oninput = stSel.onchange = renderView;  // 検索・絞り込みは一覧だけを描き直す（編集中の詳細パネルを作り直さない）
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(() => {
+    if (view === 'graph' && typeof zoom === 'string') renderView();
+  }).observe(document.getElementById('view'));
+}
 summary();
 select(location.hash.slice(1));
 </script>
