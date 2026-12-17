@@ -1,0 +1,755 @@
+#!/usr/bin/env python3
+"""要求管理の検証・リンク同期・トレーサビリティ表の生成（標準ライブラリのみ）。
+
+知識ベースは OKF（Open Knowledge Format）v0.3 のバンドルとして管理する。
+規約は docs/conventions.md を参照。
+
+使い方:
+  python3 scripts/trace.py check  [--root DIR]   検証
+  python3 scripts/trace.py sync   [--root DIR]   本文の「関連」リンクを frontmatter から再生成
+  python3 scripts/trace.py matrix [--root DIR]   トレーサビリティ表を出力
+  python3 scripts/trace.py progress [--root DIR] 要件ごとの実装状況・テスト状況を出力
+  python3 scripts/trace.py build  [--root DIR] [--out FILE]   読み取り専用の HTML ビューアを生成（既定: site/index.html）
+  python3 scripts/trace.py serve  [--root DIR] [--port N]     編集機能つきビューアをローカルで起動（127.0.0.1 のみ）
+
+--root の既定は knowledge/（バンドルのルート）。
+"""
+import argparse
+import os
+import re
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+P = "x-rm-"  # 独自キーの接頭辞（OKF §5.6: x-<producer>-<name>）
+OKF_VERSION = "0.3"
+
+# 接頭辞: (ディレクトリ, OKF の type, 必須リンクのキー, 参照先の接頭辞)
+KINDS = {
+    "WISH": ("wishes", "要望記録", None, None),
+    "GOAL": ("goals", "目的", None, None),
+    "REQ": ("requirements", "要求", "derives_from", "GOAL"),
+    # --- V 字モデル。左の腕は上から下へ、右の腕は対応する左の段を指す
+    "SPEC": ("specifications", "要件", "satisfies", "REQ"),
+    "BD": ("basic-designs", "基本設計", "realizes", "SPEC"),
+    "DD": ("detailed-designs", "詳細設計", "refines", "BD"),
+    "CODE": ("code", "コード", "implements", "DD"),
+    "CR": ("code-reviews", "コードレビュー", "reviews", "CODE"),
+    "UT": ("unit-tests", "単体テスト", "verifies", "DD"),
+    "IT": ("integration-tests", "結合テスト", "verifies", "BD"),
+    "ST": ("system-tests", "システムテスト", "verifies", "SPEC"),
+    "AT": ("acceptance-tests", "受入テスト", "verifies", "REQ"),
+    "CHG": ("changes", "変更", None, None),
+}
+# V 字モデルの対応（子の種別, 親の種別）。リンクは、この前後の段どうしにだけ張れる
+V_PAIRS = [("SPEC", "REQ"), ("BD", "SPEC"), ("DD", "BD"), ("CODE", "DD"), ("CR", "CODE"), ("UT", "DD"), ("IT", "BD"), ("ST", "SPEC"), ("AT", "REQ")]
+# 本文の「関連」に出すリンクの順序とラベル
+LINK_LABELS = {
+    "derives_from": "上位の目的",
+    "satisfies": "実現する要求",
+    "realizes": "実現する要件",
+    "refines": "具体化する基本設計",
+    "implements": "実装する詳細設計",
+    "reviews": "レビューするコード",
+    "verifies": "検証する対象",
+    "sources": "要望の出典",
+    "related": "関連",
+    "affects": "影響を受ける項目",
+}
+STATUS_ORDER = ["候補", "承認", "実装中", "検証済", "取り下げ"]
+# 候補=未整理 / 整理済=要求に整理した（要望記録）、未実装・一部・実装済=実装状況（コード）
+STATUS_ORDER_BY_KIND = {"WISH": ["候補", "整理済"], "CODE": ["未実装", "一部", "実装済", "取り下げ"]}
+STATUS = set(STATUS_ORDER)
+STATUS_BY_KIND = {k: set(v) for k, v in STATUS_ORDER_BY_KIND.items()}
+# x-rm-status と OKF の status の対応（OKF §5.4: draft | stable | deprecated）
+OKF_STATUS = {"候補": "draft", "整理済": "stable", "承認": "stable",
+              "実装中": "stable", "検証済": "stable", "取り下げ": "deprecated",
+              "未実装": "draft", "一部": "draft", "実装済": "stable"}
+PRIORITY = {"Must", "Should", "Could"}
+CHANGE_LEVEL = {"目的・ゴール", "要求・業務モデル", "実現手段・要件"}
+CHANGE_REASON = {"環境変化", "学習", "初期定義の不備"}
+COMMON_REQUIRED = ["status", "owner", "created", "version", "rationale"]
+EXTRA_REQUIRED = {
+    "REQ": ["kind", "source", "priority"],
+    "SPEC": ["kind", "priority", "verification"],
+    "CHG": ["level", "reason"],
+    "WISH": ["held", "from"],
+    "BD": ["kind"],
+    "CODE": ["path", "symbols"],
+    "UT": ["path", "symbols"],
+}
+NO_RATIONALE = {"WISH"}
+ID_RE = re.compile(r"^([A-Z]+)-(\d{3,})$")
+LIST_KEYS = set(LINK_LABELS) | {"symbols"}  # frontmatter でリスト形式（[A, B]）にする項目
+KEY_RE = re.compile(r"[A-Za-z0-9_-]+")  # frontmatter のキーに許す文字
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+FM_RE = re.compile(r"^(---\n.*?\n---\n)(.*)$", re.S)
+BLOCK_RE = re.compile(r"\n*<!-- trace:begin.*?<!-- trace:end -->\n?", re.S)
+
+
+def parse(path):
+    """(frontmatter dict, frontmatter 部分の文字列, 本文) を返す。失敗時は (None, None, None)。"""
+    text = path.read_text(encoding="utf-8")
+    m = FM_RE.match(text)
+    if not m:
+        return None, None, None
+    meta = {}
+    for line in m.group(1).splitlines()[1:-1]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        k, sep, v = line.partition(":")
+        if not sep:
+            return None, None, None
+        k, v = k.strip(), v.strip()
+        if v.startswith("[") and v.endswith("]"):
+            meta[k] = [x.strip() for x in v[1:-1].split(",") if x.strip()]
+        else:
+            meta[k] = v
+    return meta, m.group(1), m.group(2)
+
+
+def get(m, key):
+    return m.get(P + key)
+
+
+def load(root):
+    items, errors = {}, []
+    for prefix, (dirname, _, _, _) in KINDS.items():
+        d = root / dirname
+        if not d.is_dir():
+            continue
+        for p in sorted(d.glob("*.md")):
+            meta, _, body = parse(p)
+            if meta is None:
+                errors.append(f"{p}: frontmatter を読めない")
+                continue
+            meta["_path"], meta["_prefix"], meta["_id"] = p, prefix, p.stem
+            meta["_numbers"] = set(re.findall(r"(?m)^(\d+)\. ", body))
+            items[p.stem] = meta
+    return items, errors
+
+
+def link_values(m, key):
+    v = get(m, key)
+    return v if isinstance(v, list) else []
+
+
+def expected_block(m, items):
+    """本文に置く OKF 形式（標準 Markdown リンク）の関連リンクを組み立てる。"""
+    lines = []
+    for key, label in LINK_LABELS.items():
+        links = []
+        for ref in link_values(m, key):
+            base = ref.partition("#")[0]
+            if base not in items:
+                continue
+            rel = os.path.relpath(items[base]["_path"], m["_path"].parent)
+            links.append(f"[{ref} {items[base].get('title', '')}]({rel})")
+        if links:
+            lines.append(f"- {label}: " + "、".join(links))
+    if not lines:
+        return ""
+    return ("<!-- trace:begin 自動生成: python3 scripts/trace.py sync -->\n"
+            "## 関連\n\n" + "\n".join(lines) + "\n<!-- trace:end -->")
+
+
+def split_body(body):
+    """本文を (自動生成ブロックを除いた本文, 現在のブロック) に分ける。"""
+    m = BLOCK_RE.search(body)
+    current = m.group(0).strip() if m else ""
+    return BLOCK_RE.sub("", body).rstrip(), current
+
+
+def find_repo_root(root):
+    """バンドルから上へたどり、.git のあるディレクトリ（コードの path の基準）を返す。"""
+    for d in [root.resolve(), *root.resolve().parents]:
+        if (d / ".git").exists():
+            return d
+    return None
+
+
+def collect_errors(root):
+    items, errors = load(root)
+    repo = find_repo_root(root)
+    index = root / "index.md"
+    if not index.exists():
+        errors.append(f"{index}: バンドルのルートに index.md が必要")
+    else:
+        meta, _, _ = parse(index)
+        if not meta or meta.get("okf_version") != f'"{OKF_VERSION}"':
+            errors.append(f'{index}: frontmatter に okf_version: "{OKF_VERSION}" が必要')
+    for id_, m in items.items():
+        p, prefix = m["_path"], m["_prefix"]
+        _, typ, req_key, target = KINDS[prefix]
+        err = lambda msg: errors.append(f"{p}: {msg}")
+        # --- OKF
+        if m.get("type") != typ:
+            err(f"type は {typ!r} にする（実際: {m.get('type')!r}）")
+        if not m.get("title"):
+            err("title が空")
+        if "id" in m:
+            err("id は frontmatter に書かない（ID はファイル名から決まる）")
+        for k, v in m.items():
+            if not k.startswith("_") and not KEY_RE.fullmatch(k):
+                err(f"キー {k!r} は英数字・`_`・`-` だけにする（画面に表示するため、HTML として解釈される文字を含められない）")
+            if not k.startswith("_") and isinstance(v, str) and (": " in v or " #" in v):
+                err(f"{k}: 値に ': ' や ' #' を含めない（YAML として解釈が変わる）")
+        # --- 値の型（リストにする項目と、1 つの値にする項目。型が違うと後の検査が成り立たないため、報告して次の記録へ）
+        type_errors = 0
+        for k, v in m.items():
+            if k.startswith("_"):
+                continue
+            is_list_key = k.startswith(P) and k[len(P):] in LIST_KEYS
+            if is_list_key and not isinstance(v, list):
+                err(f"{k} は [A, B] 形式のリスト")
+                type_errors += 1
+            elif not is_list_key and isinstance(v, list):
+                err(f"{k} は 1 つの値（リストにしない）")
+                type_errors += 1
+        if type_errors:
+            continue
+        # --- ID
+        mm = ID_RE.match(id_)
+        if not mm or mm.group(1) != prefix:
+            err(f"ファイル名 {id_}.md は {prefix}-NNN.md の形式にする")
+        # --- 独自キー
+        required = [k for k in COMMON_REQUIRED if not (k == "rationale" and prefix in NO_RATIONALE)]
+        for key in required + EXTRA_REQUIRED.get(prefix, []):
+            if not get(m, key):
+                err(f"必須項目 {P}{key} が空")
+        st = get(m, "status")
+        allowed = STATUS_BY_KIND.get(prefix, STATUS)
+        if st and st not in allowed:
+            err(f"{P}status {st!r} は {sorted(allowed)} のいずれか")
+        if st in OKF_STATUS and m.get("status") != OKF_STATUS[st]:
+            err(f"status は {OKF_STATUS[st]!r} にする（{P}status が {st!r} のため）")
+        pri = get(m, "priority")
+        if pri and pri not in PRIORITY:
+            err(f"{P}priority {pri!r} は {sorted(PRIORITY)} のいずれか")
+        created = get(m, "created")
+        if created and not DATE_RE.match(created):
+            err(f"{P}created は YYYY-MM-DD")
+        ver = get(m, "version")
+        if ver and not ver.isdigit():
+            err(f"{P}version は整数")
+        if prefix == "CHG":
+            if get(m, "level") and get(m, "level") not in CHANGE_LEVEL:
+                err(f"{P}level は {sorted(CHANGE_LEVEL)} のいずれか")
+            if get(m, "reason") and get(m, "reason") not in CHANGE_REASON:
+                err(f"{P}reason は {sorted(CHANGE_REASON)} のいずれか")
+        # --- リンク
+        for key in LINK_LABELS:
+            for ref in get(m, key) or []:
+                base, _, anchor = ref.partition("#")
+                if base not in items:
+                    err(f"{P}{key} の参照先 {ref} が存在しない")
+                    continue
+                if anchor and key != "sources":
+                    err(f"{P}{key} にアンカー（#番号）は付けられない。要望の項目を指す {P}sources だけで使える（{ref}）")
+                    continue
+                if key == req_key and items[base]["_prefix"] != target:
+                    err(f"{P}{key} は {target}- を参照する（{ref}）")
+                if key == "related" and prefix != "CHG" and items[base]["_prefix"] != prefix:
+                    err(f"{P}related は同じ種別（{prefix}-）の項目だけを指す。段をまたぐ関係は、前後の段への必須リンクで表す（{ref}）")
+                if key == "sources" and items[base]["_prefix"] != "WISH":
+                    err(f"{P}sources は WISH- を参照する（{ref}）")
+                if anchor and anchor not in items[base]["_numbers"]:
+                    err(f"{ref}: {base} に番号付き項目 {anchor}. がない")
+        if req_key and get(m, "status") != "取り下げ" and not get(m, req_key):
+            err(f"{P}{req_key} が 1 件以上必要")
+        # --- コードの参照（実在するファイルと、その中のシンボル）
+        if prefix in ("CODE", "UT", "IT") and repo and get(m, "path"):
+            path = get(m, "path")
+            target_file = repo / path
+            if not target_file.is_file():
+                err(f"{P}path {path} が存在しない")
+            else:
+                src = target_file.read_text(encoding="utf-8")
+                for sym in link_values(m, "symbols"):
+                    if sym not in src:
+                        err(f"{P}symbols の {sym!r} が {path} に見つからない")
+        # --- 本文の関連リンク（OKF のグラフの辺）
+        _, _, body = parse(p)
+        _, current = split_body(body)
+        if current != expected_block(m, items):
+            err("本文の「関連」リンクが frontmatter と一致しない（python3 scripts/trace.py sync で更新）")
+    # 整理済の要望記録は、少なくとも 1 件の要求から参照されていること
+    cited = {r.partition("#")[0] for m in items.values() for r in link_values(m, "sources")}
+    for id_, m in items.items():
+        if m["_prefix"] == "WISH" and get(m, "status") == "整理済" and id_ not in cited:
+            errors.append(f"{m['_path']}: 整理済だが、どの要求の {P}sources からも参照されていない")
+    return errors
+
+
+def check(root):
+    errors = collect_errors(root)
+    for e in errors:
+        print(e, file=sys.stderr)
+    print(f"{len(load(root)[0])} 件を検査、エラー {len(errors)} 件")
+    return 1 if errors else 0
+
+
+def sync(root):
+    items, errors = load(root)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+    changed = 0
+    for m in items.values():
+        p = m["_path"]
+        _, head, body = parse(p)
+        text, current = split_body(body)
+        block = expected_block(m, items)
+        if block == current:
+            continue
+        new_body = text + ("\n\n" + block if block else "") + "\n"
+        p.write_text(head + new_body, encoding="utf-8")
+        changed += 1
+    print(f"{changed} 件を更新")
+    return 0
+
+
+def _children(items):
+    """親 ID → 子 ID のリスト（必須リンクのキーによる）。"""
+    children = {}
+    for id_, m in items.items():
+        _, _, key, _ = KINDS[m["_prefix"]]
+        for parent in link_values(m, key) if key else []:
+            children.setdefault(parent, []).append(id_)
+    return children
+
+
+def _kids_fn(items):
+    children = _children(items)
+    return lambda i, prefix: sorted(c for c in children.get(i, []) if items[c]["_prefix"] == prefix)
+
+
+def _union(ids, kids, prefix):
+    return sorted({c for i in ids for c in kids(i, prefix)})
+
+
+def _live(items, ids):
+    """取り下げた項目を除く。トレース表・実装状況・V 字の充足の集計は、取り下げを除いて数える。"""
+    return [i for i in ids if get(items[i], "status") != "取り下げ"]
+
+
+def trace_rows(items):
+    """目的 → 要求 → 要件の行を返す。各行に、要件に連なる V 字の各段の項目一覧を持たせる（取り下げた項目は除く）。"""
+    kids0 = _kids_fn(items)
+    kids = lambda i, prefix: _live(items, kids0(i, prefix))
+    rows = []
+    for g in _live(items, sorted(i for i, m in items.items() if m["_prefix"] == "GOAL")):
+        for r in kids(g, "REQ") or [None]:
+            for s in (kids(r, "SPEC") if r else []) or [None]:
+                bd = kids(s, "BD") if s else []
+                dd = _union(bd, kids, "DD")
+                code = _union(dd, kids, "CODE")
+                rows.append({"g": g, "r": r, "s": s, "bd": bd, "dd": dd, "code": code,
+                             "cr": _union(code, kids, "CR"), "ut": _union(dd, kids, "UT"),
+                             "it": _union(bd, kids, "IT"), "st": kids(s, "ST") if s else [],
+                             "at": kids(r, "AT") if r else []})
+    return rows
+
+
+def _roll(states):
+    """実装状況の集約: すべて実装済 → 実装済、すべて未実装（または空）→ 未実装、それ以外 → 一部。"""
+    if not states or all(s == "未実装" for s in states):
+        return "未実装"
+    if all(s == "実装済" for s in states):
+        return "実装済"
+    return "一部"
+
+
+def progress(items):
+    """要件ごとの実装状況と検証状況（レビュー・単体・結合・システム）、要求ごとの集計と受入テストの状況を返す。"""
+    kids = _kids_fn(items)
+    live = lambda ids: _live(items, ids)
+
+    def verif(targets, child):
+        """targets の各項目に対する child 種別の確認の状況。検証済 / 未検証 / なし。"""
+        per = [live(kids(t, child)) for t in targets]
+        if not any(per):
+            return "なし"
+        if all(per) and all(get(items[x], "status") == "検証済" for ps in per for x in ps):
+            return "検証済"
+        return "未検証"
+
+    specs = {}
+    for s, m in items.items():
+        if m["_prefix"] != "SPEC" or get(m, "status") == "取り下げ":
+            continue
+        bd = live(kids(s, "BD"))
+        dd_of = {b: live(kids(b, "DD")) for b in bd}
+        dd = sorted({d for ds in dd_of.values() for d in ds})
+        dd_state = {d: _roll([get(items[c], "status") for c in live(kids(d, "CODE"))]) for d in dd}
+        bd_state = {b: _roll([dd_state[d] for d in dd_of[b]]) for b in bd}
+        code = sorted({c for d in dd for c in live(kids(d, "CODE"))})
+        specs[s] = {
+            "impl": _roll(list(bd_state.values())),
+            "bd": bd, "bd_state": bd_state, "dd": dd, "dd_state": dd_state, "code": code,
+            "verif": {"cr": verif(code, "CR"), "ut": verif(dd, "UT"), "it": verif(bd, "IT"), "st": verif([s], "ST")},
+        }
+    reqs = {}
+    for r, m in items.items():
+        if m["_prefix"] != "REQ" or get(m, "status") == "取り下げ":
+            continue
+        ss = [s for s in kids(r, "SPEC") if s in specs]
+        reqs[r] = {"specs": ss,
+                   "impl": {k: sum(1 for s in ss if specs[s]["impl"] == k) for k in ("実装済", "一部", "未実装")},
+                   "st": {k: sum(1 for s in ss if specs[s]["verif"]["st"] == k) for k in ("検証済", "未検証", "なし")},
+                   "at": verif([r], "AT")}
+    return {"specs": specs, "reqs": reqs}
+
+
+def vmodel(items):
+    """V 字の各段の件数と、前後の段への対応の充足（親のうち、子を 1 件以上持つ数）を返す。"""
+    kids = _kids_fn(items)
+    live = lambda p: [i for i, m in items.items() if m["_prefix"] == p and get(m, "status") != "取り下げ"]
+    levels = [{"prefix": p, "label": KINDS[p][1], "count": len(live(p))}
+              for p in ("REQ", "SPEC", "BD", "DD", "CODE", "CR", "UT", "IT", "ST", "AT")]
+    pairs = []
+    for child, parent in V_PAIRS:
+        parents = live(parent)
+        pairs.append({"child": child, "parent": parent, "total": len(parents),
+                      "covered": sum(1 for i in parents if any(get(items[c], "status") != "取り下げ" for c in kids(i, child)))})
+    return {"levels": levels, "pairs": pairs}
+
+
+def viewer_data(root):
+    """ビューアに渡すデータ（項目・辺・トレース行・状態の選択肢）を返す。"""
+    items, errors = load(root)
+    if errors:
+        raise ValueError("\n".join(errors))
+    data_items, edges = [], []
+    for id_, m in sorted(items.items()):
+        _, _, body = parse(m["_path"])
+        text, _ = split_body(body)
+        fields = {k[len(P):]: v for k, v in m.items() if k.startswith(P)}
+        data_items.append({
+            "id": id_, "prefix": m["_prefix"], "type": m.get("type", ""), "title": m.get("title", ""),
+            "status": fields.get("status", ""), "fields": fields,
+            "body": text, "path": os.path.relpath(m["_path"], root),
+        })
+        _, _, key, _ = KINDS[m["_prefix"]]
+        for k in ([key] if key else []) + (["sources"] if m["_prefix"] == "REQ" else []):
+            for ref in link_values(m, k):
+                edges.append({"s": ref.partition("#")[0], "t": id_, "kind": "trace", "ref": ref})
+        for k in ("related", "affects"):
+            for ref in link_values(m, k):
+                edges.append({"s": id_, "t": ref.partition("#")[0], "kind": k})
+    rows = [{"wishes": link_values(items[r["r"]], "sources") if r["r"] else [], **r} for r in trace_rows(items)]
+    statuses = {p: STATUS_ORDER_BY_KIND.get(p, STATUS_ORDER) for p in KINDS}
+    return {"items": data_items, "edges": edges, "rows": rows, "statuses": statuses,
+            "progress": progress(items), "vmodel": vmodel(items)}
+
+
+MAIN_SCRIPT_RE = re.compile(r"<script>(.*?)</script>", re.S)  # 属性のない script（データ用の script は id と type を持つ）
+LIB_SCRIPT_RE = re.compile(r'<script id="mermaid-lib">(.*?)</script>', re.S)
+MERMAID_JS = Path(__file__).resolve().parent.parent / "vendor" / "mermaid" / "mermaid.min.js"
+FENCE_MERMAID = "```mermaid"
+
+
+def csp_for(*scripts):
+    """ビューアの Content-Security-Policy。実行できるスクリプトを、このページのスクリプト（ハッシュで指定）だけに限る。"""
+    import base64
+    import hashlib
+    sources = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(s.encode("utf-8")).digest()).decode("ascii") + "'" for s in scripts)
+    return (f"default-src 'none'; script-src {sources}; style-src 'unsafe-inline'; connect-src 'self'; "
+            "base-uri 'none'; form-action 'none'")
+
+
+def html_csp(html):
+    """生成した HTML に含まれるスクリプト（本体と、あれば同梱ライブラリ）を、ハッシュで許可する CSP を返す。"""
+    scripts = [MAIN_SCRIPT_RE.search(html).group(1)]
+    lib = LIB_SCRIPT_RE.search(html)
+    if lib:
+        scripts.append(lib.group(1))
+    return csp_for(*scripts)
+
+
+def render_html(root, editable):
+    """ビューアの HTML を作る。本文に Mermaid の図があるとき（編集モードでは常に）、描画ライブラリを同梱する。"""
+    import json
+    data = viewer_data(root)
+    template = (Path(__file__).resolve().parent / "viewer_template.html").read_text(encoding="utf-8")
+    template = template.replace("__EDITABLE__", "true" if editable else "false")
+    lib = ""
+    if editable or any(FENCE_MERMAID in (i.get("body") or "") for i in data["items"]):
+        lib_text = MERMAID_JS.read_text(encoding="utf-8")
+        if "</script" in lib_text.lower():
+            raise ValueError("同梱ライブラリに `</script` が含まれており、HTML に埋め込めない")
+        lib = f'<script id="mermaid-lib">{lib_text}</script>\n'
+    scripts = [MAIN_SCRIPT_RE.search(template).group(1)] + ([lib_text] if lib else [])
+    csp = csp_for(*scripts)
+    # `<` をすべてエスケープする（`</script>` だけでなく `<!--` も script の中で特別に扱われるため）。
+    # 置換は 1 回の走査で行う。置換後の値（記録の内容やライブラリ）の中に、別の置換記号と同じ文字列があっても、再び置換されない
+    payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
+    values = {"__CSP__": csp, "__MERMAID__": lib, "__DATA__": payload}
+    return re.sub("__CSP__|__MERMAID__|__DATA__", lambda m: values[m.group(0)], template)
+
+
+def warn_if_inconsistent(root):
+    """検証（check）でエラーになる記録があるまま出力・起動するときに、警告を出す（出力は止めない）。"""
+    n = len(collect_errors(root))
+    if n:
+        print(f"警告: 検証エラーが {n} 件あります（python3 scripts/trace.py check で確認）。不整合のある記録を含んだまま出力します。", file=sys.stderr)
+
+
+def build(root, out, allow_errors=False):
+    """自己完結の HTML ビューア（読み取り専用）を out に書き出す。
+
+    共有用の出力なので、検証（check）でエラーになる記録があるときは書き出さずに止まる。
+    allow_errors=True のときは、警告だけを出して書き出す（作業中の確認用）。
+    """
+    errors = collect_errors(root)
+    if errors and not allow_errors:
+        print("\n".join(errors), file=sys.stderr)
+        print(f"検証エラーが {len(errors)} 件あるため、書き出しを中止した（作業中の確認なら --allow-errors）", file=sys.stderr)
+        return 1
+    try:
+        html = render_html(root, False)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 1
+    warn_if_inconsistent(root)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(html, encoding="utf-8")
+    print(f"{out} を生成")
+    return 0
+
+
+SAVE_LOCK = threading.Lock()
+
+
+def _write_atomic(path, text):
+    """同じディレクトリの一時ファイルに書いてから置き換える（書き込みの途中でファイルが壊れた状態にならない）。"""
+    fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".tmp", dir=path.parent)   # 名前は毎回変える（衝突させない）
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        try:
+            os.chmod(tmp, path.stat().st_mode & 0o7777)     # 元のファイルの権限を引き継ぐ
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)                                  # 失敗したら一時ファイルを残さない
+        except OSError:
+            pass
+        raise
+
+
+def save_item(root, id_, status=None, body=None):
+    """状態・本文を更新する。新たな不整合が生じる場合は元に戻す。(ok, errors) を返す。
+
+    保存は 1 件ずつ直列に処理する。読んでから書くまでの間にファイルが別の手段で変更されたときは、
+    他者の変更を消さないよう、保存せずに競合として報告する。
+    """
+    with SAVE_LOCK:
+        return _save_item(root, id_, status, body)
+
+
+def _save_item(root, id_, status, body):
+    items, load_errors = load(root)
+    if load_errors:
+        return False, load_errors
+    if id_ not in items:
+        return False, [f"{id_} は存在しない"]
+    m = items[id_]
+    p, prefix = m["_path"], m["_prefix"]
+    if status is None and body is None:
+        return False, ["変更する内容がない"]
+    if status is not None and status not in STATUS_BY_KIND.get(prefix, STATUS):
+        return False, [f"状態 {status!r} はこの種別では使えない"]
+    if body is not None and ("trace:begin" in body or "trace:end" in body):
+        return False, ["本文に自動生成ブロックの目印（trace:begin / trace:end）は書けない"]
+    old_text = p.read_text(encoding="utf-8")
+    baseline = set(collect_errors(root))
+    _, head, old_body = parse(p)
+    if status is not None:
+        head = re.sub(r"(?m)^x-rm-status: .*$", f"{P}status: {status}", head, count=1)
+        head = re.sub(r"(?m)^status: .*$", f"status: {OKF_STATUS[status]}", head, count=1)
+    new_body = old_body
+    if body is not None:
+        text, block = split_body(old_body)
+        if body.strip() != text.strip():
+            cur = get(m, "version") or "0"
+            ver = (int(cur) if cur.isdigit() else 0) + 1
+            head = re.sub(r"(?m)^x-rm-version: .*$", f"{P}version: {ver}", head, count=1)
+            new_body = "\n" + body.strip() + ("\n\n" + block if block else "") + "\n"
+    new_text = head + new_body
+    if new_text == old_text:
+        return True, []
+    if p.read_text(encoding="utf-8") != old_text:
+        return False, [f"{id_} が、読み込んだあとに別の手段で変更された。画面を読み込み直してからやり直す"]
+    _write_atomic(p, new_text)
+    try:
+        new_errors = [e for e in collect_errors(root) if e not in baseline]
+    except Exception as e:  # 検証が落ちた場合も、書き込んだ内容を残さない
+        new_errors = [f"保存後の検証に失敗した: {type(e).__name__}: {e}"]
+    if new_errors:
+        if p.read_text(encoding="utf-8") == new_text:
+            _write_atomic(p, old_text)
+        else:
+            new_errors.append(f"{id_} が保存の途中で別の手段で変更されたため、元に戻さずに残した。内容を確認する")
+        return False, new_errors
+    return True, []
+
+
+def make_server(root, port):
+    """編集機能つきビューアのサーバを作る（127.0.0.1 のみ。port=0 なら空きポート）。"""
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    allowed_hosts = set()
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 10  # 読み取りが止まったままのリクエストで、スレッドを占有し続けない
+
+        def _send(self, code, body, ctype, csp=None):
+            data = body.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")  # 他のサイトの iframe に入れて、画面の操作を誘導されないようにする
+            self.send_header("Referrer-Policy", "no-referrer")
+            if csp:
+                self.send_header("Content-Security-Policy", csp + "; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _host_ok(self):
+            return self.headers.get("Host") in allowed_hosts
+
+        def do_GET(self):
+            if not self._host_ok():
+                return self._send(403, "forbidden", "text/plain; charset=utf-8")
+            if self.path.split("?")[0] not in ("/", "/index.html"):
+                return self._send(404, "not found", "text/plain; charset=utf-8")
+            try:
+                html = render_html(root, True)
+                self._send(200, html, "text/html; charset=utf-8", html_csp(html))
+            except ValueError as e:
+                self._send(500, "記録に不整合があります。check で確認してください。\n\n" + str(e), "text/plain; charset=utf-8")
+            except Exception as e:   # 同梱ライブラリが読めないなど。接続を切らずに、理由を返す
+                self._send(500, f"ビューアを生成できませんでした（{type(e).__name__}: {e}）", "text/plain; charset=utf-8")
+
+        def do_POST(self):
+            origin = self.headers.get("Origin")
+            if not self._host_ok() or (origin and origin.split("//", 1)[-1] not in allowed_hosts):
+                return self._send(403, "forbidden", "text/plain; charset=utf-8")
+            if self.path != "/api/save":
+                return self._send(404, "not found", "text/plain; charset=utf-8")
+            try:
+                if not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+                    raise ValueError("Content-Type は application/json にする")
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 <= length <= 1_000_000:
+                    raise ValueError("本文の大きさは 0〜1,000,000 バイトにする")
+                req = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(req, dict):
+                    raise ValueError("JSON のオブジェクトが必要")
+                id_, status, body = req.get("id"), req.get("status"), req.get("body")
+                if not isinstance(id_, str) or any(v is not None and not isinstance(v, str) for v in (status, body)):
+                    raise ValueError("id は文字列、status と body は文字列または省略にする")
+                ok, errs = save_item(root, id_, status, body)
+                code = 200 if ok else 400
+                res = {"ok": ok, "errors": [e.replace(str(root) + os.sep, "") for e in errs]}
+                if ok:
+                    res["data"] = viewer_data(root)
+            except (ValueError, TypeError, KeyError, AttributeError, TimeoutError) as e:
+                code, res = 400, {"ok": False, "errors": [f"リクエストが不正: {e}"]}
+            except Exception as e:   # 書き込み権限・ディスク・想定外の不具合でも、応答なしで接続を切らずに理由を返す
+                code, res = 500, {"ok": False, "errors": [f"サーバ内部のエラー（{type(e).__name__}: {e}）。保存が完了していた可能性があるので、画面を再読み込みして確認してください"]}
+            self._send(code, json.dumps(res, ensure_ascii=False), "application/json; charset=utf-8")
+
+        def log_message(self, fmt, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    actual = server.server_address[1]
+    allowed_hosts.update({f"127.0.0.1:{actual}", f"localhost:{actual}"})
+    return server
+
+
+def serve(root, port):
+    """編集機能つきのビューアをローカルで提供する（127.0.0.1 のみ）。"""
+    warn_if_inconsistent(root)
+    server = make_server(root, port)
+    print(f"編集モードで起動: http://127.0.0.1:{server.server_address[1]}/  （終了: Ctrl+C）")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n終了")
+    return 0
+
+
+LEVEL_COLS = [("bd", "基本設計"), ("dd", "詳細設計"), ("code", "コード"), ("cr", "コードレビュー"),
+              ("ut", "単体テスト"), ("it", "結合テスト"), ("st", "システムテスト"), ("at", "受入テスト")]
+
+
+def matrix(root):
+    items, errors = load(root)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+    title = lambda i: f"{i} {items[i].get('title', '')}" if i else "**未対応**"
+    many = lambda ids: "<br>".join(title(i) for i in ids) if ids else "**未対応**"
+    print("| 要望 | 目的 | 要求 | 要件 | " + " | ".join(l for _, l in LEVEL_COLS) + " |")
+    print("|" + "------|" * (4 + len(LEVEL_COLS)))
+    for row in trace_rows(items):
+        wishes = ", ".join(link_values(items[row["r"]], "sources")) if row["r"] else ""
+        print(f"| {wishes or '-'} | {title(row['g'])} | {title(row['r'])} | {title(row['s'])} | "
+              + " | ".join(many(row[k]) for k, _ in LEVEL_COLS) + " |")
+    return 0
+
+
+def show_progress(root):
+    items, errors = load(root)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+    pr = progress(items)
+    print("| 要求 | 要件 | 基本設計 | 実装 | レビュー | 単体 | 結合 | システム | 受入（要求） |")
+    print("|------|------|----------|------|----------|------|------|----------|------|")
+    for r, info in pr["reqs"].items():
+        for s in info["specs"] or [None]:
+            if s is None:
+                print(f"| {r} {items[r].get('title', '')} | **要件なし** | - | - | - | - | - | - | {info['at']} |")
+                continue
+            sp, v = pr["specs"][s], pr["specs"][s]["verif"]
+            print(f"| {r} {items[r].get('title', '')} | {s} {items[s].get('title', '')} | {', '.join(sp['bd']) or '**なし**'} | {sp['impl']} | "
+                  f"{v['cr']} | {v['ut']} | {v['it']} | {v['st']} | {info['at']} |")
+    n = lambda k: sum(1 for s in pr["specs"].values() if s["impl"] == k)
+    print(f"\n要件 {len(pr['specs'])} 件: 実装済 {n('実装済')} / 一部 {n('一部')} / 未実装 {n('未実装')}")
+    vm = vmodel(items)
+    print("\nV 字の各段の件数: " + " / ".join(f"{l['label']} {l['count']}" for l in vm["levels"]))
+    print("前後の段への対応（親のうち、子を持つ数）:")
+    for p in vm["pairs"]:
+        print(f"  {KINDS[p['parent']][1]} → {KINDS[p['child']][1]}: {p['covered']} / {p['total']}")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("command", choices=["check", "sync", "matrix", "progress", "build", "serve"])
+    ap.add_argument("--port", type=int, default=8765, help="serve のポート")
+    ap.add_argument("--allow-errors", action="store_true", help="build: 検証エラーがあっても、警告だけで書き出す（作業中の確認用）")
+    ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent / "knowledge"))
+    ap.add_argument("--out", default=str(Path(__file__).resolve().parent.parent / "site" / "index.html"),
+                    help="build の出力先")
+    a = ap.parse_args()
+    root = Path(a.root)
+    if a.command == "build":
+        sys.exit(build(root, Path(a.out), a.allow_errors))
+    if a.command == "serve":
+        sys.exit(serve(root, a.port))
+    sys.exit({"check": check, "sync": sync, "matrix": matrix, "progress": show_progress}[a.command](root))
+
+
+if __name__ == "__main__":
+    main()

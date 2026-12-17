@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="__CSP__">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>要求管理ビューア</title>
+<style>
+:root {
+  --bg: #fafafa; --panel: #fff; --fg: #222; --muted: #6b7280; --line: #d9dde3; --accent: #2563eb;
+  --gap: #fde8e8; --gap-fg: #b42318;
+  --WISH: #8e6bbf; --GOAL: #d4863b; --REQ: #3b82c4; --SPEC: #2e9e6b; --BD: #0e9aa7; --DD: #3b6fd4; --CODE: #7c5c3b; --CR: #b8860b; --UT: #c4503b; --IT: #d9534f; --ST: #e07b39; --AT: #a4373a; --CHG: #6b7280;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #15171a; --panel: #1e2125; --fg: #e5e7eb; --muted: #9ca3af; --line: #343a42; --accent: #6ea0ff;
+          --gap: #4a1f1f; --gap-fg: #ff9b8f; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.6 -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; background: var(--bg); color: var(--fg); }
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+header h1 { font-size: 16px; margin: 0 8px 0 0; }
+.tabs button { border: 1px solid var(--line); background: var(--panel); color: var(--fg); padding: 4px 14px; cursor: pointer; }
+.tabs button:first-child { border-radius: 6px 0 0 6px; } .tabs button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.tabs button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+input, select { padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); font: inherit; }
+input[type=search] { width: 220px; }
+#summary { color: var(--muted); font-size: 12px; margin-left: auto; }
+#summary b { color: var(--gap-fg); }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; height: calc(100vh - 54px); }
+#view { overflow: auto; padding: 16px; min-width: 0; }
+#detail { overflow: auto; padding: 16px; background: var(--panel); border-left: 1px solid var(--line); }
+table { border-collapse: collapse; width: 100%; background: var(--panel); }
+th, td { border: 1px solid var(--line); padding: 6px 8px; vertical-align: top; text-align: left; }
+th { background: var(--bg); position: sticky; top: 0; }
+td.gap { background: var(--gap); color: var(--gap-fg); font-weight: 600; }
+td.cell { cursor: pointer; } td.cell:hover { outline: 2px solid var(--accent); outline-offset: -2px; }
+td.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
+.id { font-weight: 600; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+.chip { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 9px; color: #fff; margin-right: 4px; }
+.st { font-size: 11px; color: var(--muted); }
+a.ref { color: var(--accent); cursor: pointer; text-decoration: none; } a.ref:hover { text-decoration: underline; }
+svg text { font-family: inherit; pointer-events: none; }
+.node { cursor: pointer; } .node rect { fill: var(--panel); stroke-width: 2; }
+.node.dim, .edge.dim { opacity: .15; } .node.sel rect { stroke-width: 4; }
+.edge { fill: none; stroke: var(--muted); stroke-width: 1.3; } .edge.hl { stroke: var(--accent); stroke-width: 2.4; }
+.edge.aux { stroke-dasharray: 5 4; stroke: var(--CHG); }
+.colhead { font-size: 12px; fill: var(--muted); font-weight: 600; }
+#detail h2 { font-size: 16px; margin: 4px 0 8px; }
+#detail dl { display: grid; grid-template-columns: 90px 1fr; gap: 2px 8px; margin: 8px 0; font-size: 13px; }
+#detail dt { color: var(--muted); } #detail dd { margin: 0; }
+#detail h3 { font-size: 13px; margin: 16px 0 4px; color: var(--muted); border-bottom: 1px solid var(--line); }
+#detail ul { margin: 4px 0; padding-left: 20px; }
+.body h1, .body h2 { font-size: 14px; margin: 12px 0 4px; } .body p { margin: 6px 0; }
+.body code { background: var(--bg); padding: 0 4px; border-radius: 3px; }
+.empty { color: var(--muted); }
+.badge { display: inline-block; font-size: 11px; padding: 0 7px; border-radius: 9px; border: 1px solid var(--line); white-space: nowrap; }
+.b-ok { background: #d1fadf; color: #05603a; border-color: #a6f4c5; } .b-part { background: #fef0c7; color: #93370d; border-color: #fedf89; } .b-no { background: var(--gap); color: var(--gap-fg); border-color: transparent; }
+@media (prefers-color-scheme: dark) { .b-ok { background: #0b3b22; color: #75e0a7; } .b-part { background: #4a3408; color: #fec84b; } }
+pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; overflow: auto; font-size: 12px; }
+tr.reqrow td { background: var(--bg); font-weight: 600; }
+.diagram { margin: 8px 0; } .diagram .svgbox { overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 8px; background: #fff; }
+.diagram svg { max-width: 100%; height: auto; } .diagram details { margin-top: 4px; font-size: 12px; } .diagram summary { cursor: pointer; color: var(--muted, #667085); }
+.err { color: var(--gap-fg); background: var(--gap); padding: 6px 8px; border-radius: 6px; font-size: 12px; }
+button { cursor: pointer; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } #detail { border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>要求管理ビューア</h1>
+  <div class="tabs"><button id="tab-matrix" class="on">トレース表</button><button id="tab-graph">グラフ</button><button id="tab-progress">実装状況</button></div>
+  <input id="q" type="search" placeholder="ID・タイトル・本文を検索">
+  <select id="st"><option value="">状態: すべて</option></select>
+  <span id="summary"></span>
+</header>
+<main>
+  <section id="view"></section>
+  <aside id="detail"><p class="empty">項目を選ぶと詳細を表示します。</p></aside>
+</main>
+__MERMAID__<script id="data" type="application/json">__DATA__</script>
+<script>
+const EDITABLE = __EDITABLE__;
+let D = JSON.parse(document.getElementById('data').textContent);
+let items = new Map(D.items.map(i => [i.id, i]));
+const COL = {WISH: 'var(--WISH)', GOAL: 'var(--GOAL)', REQ: 'var(--REQ)', SPEC: 'var(--SPEC)', BD: 'var(--BD)', DD: 'var(--DD)', CODE: 'var(--CODE)', CR: 'var(--CR)', UT: 'var(--UT)', IT: 'var(--IT)', ST: 'var(--ST)', AT: 'var(--AT)', CHG: 'var(--CHG)'};
+const LABEL = {derives_from: '上位の目的', satisfies: '実現する要求', verifies: '検証する対象', realizes: '実現する要件', refines: '具体化する基本設計', reviews: 'レビューするコード', implements: '実装する詳細設計', path: 'ファイル', symbols: 'シンボル', sources: '要望の出典',
+               related: '関連', affects: '影響を受ける項目', status: '状態', owner: '担当', created: '作成日', version: '版',
+               kind: '種別', source: '発生源', priority: '優先度', verification: '検証方法', rationale: '根拠',
+               held: '開催日', from: '発言者', level: '変更レベル', reason: '変更理由'};
+const SKIP = new Set(['derives_from', 'satisfies', 'verifies', 'realizes', 'refines', 'implements', 'reviews', 'sources', 'related', 'affects']);
+const LV = [['bd', '基本設計'], ['dd', '詳細設計'], ['code', 'コード'], ['cr', 'コードレビュー'], ['ut', '単体テスト'], ['it', '結合テスト'], ['st', 'システムテスト'], ['at', '受入テスト']];
+let view = 'matrix', sel = null;
+
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const chip = p => `<span class="chip" style="background:${COL[p]}">${esc(items.get(p) ? items.get(p).type : p)}</span>`;
+const prefixOf = id => id.split('-')[0];
+
+// ---- 検索・絞り込み
+const q = document.getElementById('q'), stSel = document.getElementById('st');
+function fillStatusFilter() {
+  const cur = stSel.value;
+  stSel.length = 1;
+  [...new Set(D.items.map(i => i.status).filter(Boolean))].forEach(s => stSel.add(new Option('状態: ' + s, s)));
+  stSel.value = [...stSel.options].some(o => o.value === cur) ? cur : '';
+}
+fillStatusFilter();
+function pass(i) {
+  if (stSel.value && i.status !== stSel.value) return false;
+  const t = q.value.trim().toLowerCase();
+  return !t || (i.id + ' ' + i.title + ' ' + i.body).toLowerCase().includes(t);
+}
+const filtering = () => q.value.trim() || stSel.value;
+
+// ---- 上流・下流
+let parents, children;
+function indexEdges() {
+  parents = new Map(); children = new Map();
+  D.edges.filter(e => e.kind === 'trace').forEach(e => {
+    (parents.get(e.t) || parents.set(e.t, new Set()).get(e.t)).add(e.s);
+    (children.get(e.s) || children.set(e.s, new Set()).get(e.s)).add(e.t);
+  });
+}
+indexEdges();
+function walk(id, map, acc) { (map.get(id) || []).forEach(n => { if (!acc.has(n)) { acc.add(n); walk(n, map, acc); } }); return acc; }
+
+// ---- サマリー
+function summary() {
+  const rows = D.rows, n = p => D.items.filter(i => i.prefix === p && i.status !== '取り下げ').length;
+  const cnt = k => new Set(rows.filter(r => r.s && !r[k].length).map(r => r.s)).size;
+  const noAt = new Set(rows.filter(r => r.r && !r.at.length).map(r => r.r)).size;  // 受入テストは要求に対するもの
+  const noSpec = new Set(rows.filter(r => r.r && !r.s).map(r => r.r)).size;
+  document.getElementById('summary').innerHTML =
+    `要望 ${n('WISH')} / 目的 ${n('GOAL')} / 要求 ${n('REQ')} / 要件 ${n('SPEC')}　` +
+    `未対応: 要件なしの要求 <b>${noSpec}</b>、要件のうち ` + LV.filter(([k]) => k !== 'at').map(([k, l]) => `${l}なし <b>${cnt(k)}</b>`).join('、') + `、受入テストのない要求 <b>${noAt}</b>`;
+}
+
+// ---- トレース表
+function cellOf(id) {
+  const i = items.get(id);
+  return `<span class="id" data-id="${esc(id)}" style="cursor:pointer">${esc(id)}</span> ${esc(i.title)} <span class="st">${esc(i.status)}</span>`;
+}
+function renderMatrix(el) {
+  const one = id => id ? `<td class="cell${sel === id ? ' sel' : ''}" data-id="${esc(id)}">${cellOf(id)}</td>` : '<td class="gap">未対応</td>';
+  const many = ids => ids.length ? `<td>${ids.map(id => `<div class="cell${sel === id ? ' sel' : ''}" data-id="${esc(id)}" style="cursor:pointer">${cellOf(id)}</div>`).join('')}</td>` : '<td class="gap">未対応</td>';
+  const rows = D.rows.filter(r => !filtering() || [r.g, r.r, r.s, ...LV.flatMap(([k]) => r[k])].some(id => id && pass(items.get(id))));
+  let h = '<table style="min-width:1700px"><thead><tr><th>要望</th><th>目的</th><th>要求</th><th>要件</th>' + LV.map(([, l]) => `<th>${l}</th>`).join('') + '</tr></thead><tbody>';
+  rows.forEach(r => {
+    const w = r.wishes.length ? r.wishes.map(x => `<a class="ref" data-id="${esc(x.split('#')[0])}">${esc(x)}</a>`).join('<br>') : '-';
+    h += `<tr><td>${w}</td>${one(r.g)}${one(r.r)}${one(r.s)}${LV.map(([k]) => many(r[k])).join('')}</tr>`;
+  });
+  el.innerHTML = h + '</tbody></table>' + (rows.length ? '' : '<p class="empty">該当する行がありません。</p>');
+}
+
+// ---- 実装状況
+const IMPL_CLASS = {'実装済': 'b-ok', '一部': 'b-part', '未実装': 'b-no'};
+const TEST_CLASS = {'検証済': 'b-ok', '未検証': 'b-part', 'なし': 'b-no'};
+function renderV() {
+  const W = 140, H = 54, GX = 10, GY = 36;
+  const pos = {REQ: [0, 0], SPEC: [1, 1], BD: [2, 2], DD: [3, 3], CODE: [4, 4], CR: [5, 4], UT: [6, 3], IT: [7, 2], ST: [8, 1], AT: [9, 0]};
+  const lv = Object.fromEntries(D.vmodel.levels.map(l => [l.prefix, l]));
+  const pairOf = c => D.vmodel.pairs.find(p => p.child === c);
+  const xy = p => [10 + pos[p][0] * (W + GX), 10 + pos[p][1] * (H + GY)];
+  const color = p => !p || !p.total ? 'var(--line)' : p.covered === p.total ? '#12b76a' : p.covered === 0 ? 'var(--gap-fg)' : '#f79009';
+  let s = `<svg viewBox="0 0 ${20 + 10 * (W + GX)} ${20 + 5 * (H + GY) - GY + 10}" style="width:100%;max-width:1400px">`;
+  // 左右の対応（点線）と前後の矢印
+  [['REQ', 'AT'], ['SPEC', 'ST'], ['BD', 'IT'], ['DD', 'UT']].forEach(([a, b]) => {
+    const [x1, y1] = xy(a), [x2, y2] = xy(b);
+    s += `<line x1="${x1 + W}" y1="${y1 + H / 2}" x2="${x2}" y2="${y2 + H / 2}" stroke="var(--muted)" stroke-dasharray="5 4"/>`;
+  });
+  [['REQ', 'SPEC'], ['SPEC', 'BD'], ['BD', 'DD'], ['DD', 'CODE'], ['CODE', 'CR']].forEach(([a, b]) => {
+    const [x1, y1] = xy(a), [x2, y2] = xy(b);
+    s += `<line x1="${x1 + W / 2}" y1="${y1 + H}" x2="${x2 + (a === 'CODE' ? 0 : W / 2)}" y2="${a === 'CODE' ? y2 + H / 2 : y2}" stroke="var(--muted)" stroke-width="1.5"/>`;
+  });
+  Object.keys(pos).forEach(p => {
+    const [x, y] = xy(p), pr = pairOf(p), l = lv[p];
+    const note = pr ? `${lv[pr.parent].label}の ${pr.covered}/${pr.total} に対応` : '（最上段）';
+    s += `<g><rect x="${x}" y="${y}" width="${W}" height="${H}" rx="8" fill="var(--panel)" stroke="${color(pr)}" stroke-width="2.5"/>` +
+         `<text x="${x + 10}" y="${y + 21}" font-size="13" font-weight="700" fill="${COL[p]}">${l.label}</text>` +
+         `<text x="${x + W - 10}" y="${y + 21}" font-size="13" text-anchor="end" fill="var(--fg)">${l.count} 件</text>` +
+         `<text x="${x + 10}" y="${y + 42}" font-size="11" fill="var(--muted)">${note}</text></g>`;
+  });
+  return s + '</svg>';
+}
+function renderProgress(el) {
+  const pr = D.progress, badge = (s, m) => `<span class="badge ${m[s] || ''}">${esc(s)}</span>`;
+  const list = ids => ids.length ? ids.map(id => `<div><a class="ref" data-id="${esc(id)}"><span class="id">${esc(id)}</span> ${esc(items.get(id).title)}</a> <span class="st">${esc(items.get(id).status)}</span></div>`).join('') : '<span class="badge b-no">なし</span>';
+  const total = Object.values(pr.specs), c = k => total.filter(s => s.impl === k).length;
+  let h = '<h3 style="margin:0 0 4px">V 字の各段</h3><p class="st">枠の色: 緑=前後の段への対応がすべてある / 黄=一部 / 赤=1 件もない。点線は、対応する左右の段（要求↔受入テスト、要件↔システムテスト、基本設計↔結合テスト、詳細設計↔単体テスト）。底はコード↔コードレビュー。リンクは、この前後の段どうしにだけ張れます。</p>' + renderV() +
+    `<p>要件 ${total.length} 件: 実装済 <b>${c('実装済')}</b> / 一部 <b>${c('一部')}</b> / 未実装 <b>${c('未実装')}</b></p>` +
+    '<p class="st">実装状況は、要件 → 基本設計 → 詳細設計 → コードの記録から自動で集計します（下位がすべて実装済なら実装済）。検証状況は、対象の項目すべてに確認するものがあり、すべて検証済になって初めて検証済です。</p>' +
+    '<table style="min-width:1300px"><thead><tr><th>要件</th><th>基本設計</th><th>詳細設計</th><th>コード</th><th>実装</th><th>コードレビュー</th><th>単体</th><th>結合</th><th>システム</th></tr></thead><tbody>';
+  Object.entries(pr.reqs).forEach(([r, info]) => {
+    if (filtering() && !pass(items.get(r)) && !info.specs.some(s => pass(items.get(s)))) return;
+    const im = info.impl;
+    h += `<tr class="reqrow"><td colspan="9"><a class="ref" data-id="${esc(r)}"><span class="id">${esc(r)}</span> ${esc(items.get(r).title)}</a>　` +
+         `<span class="st">要件 ${info.specs.length} 件: 実装済 ${im['実装済']} / 一部 ${im['一部']} / 未実装 ${im['未実装']}、システムテスト検証済 ${info.st['検証済']}/${info.specs.length}、受入テスト（要求に対する）: ${badge(info.at, TEST_CLASS)}</span></td></tr>`;
+    if (!info.specs.length) h += '<tr><td class="gap" colspan="9">要件なし</td></tr>';
+    info.specs.forEach(s => {
+      const sp = pr.specs[s], v = sp.verif;
+      const bds = sp.bd.length ? sp.bd.map(d => `<div>${cellOf(d)} ${badge(sp.bd_state[d], IMPL_CLASS)}</div>`).join('') : '<span class="badge b-no">なし</span>';
+      h += `<tr><td><a class="ref" data-id="${esc(s)}"><span class="id">${esc(s)}</span> ${esc(items.get(s).title)}</a></td><td>${bds}</td><td>${list(sp.dd)}</td><td>${list(sp.code)}</td>` +
+           `<td>${badge(sp.impl, IMPL_CLASS)}</td><td>${badge(v.cr, TEST_CLASS)}</td><td>${badge(v.ut, TEST_CLASS)}</td><td>${badge(v.it, TEST_CLASS)}</td><td>${badge(v.st, TEST_CLASS)}</td></tr>`;
+    });
+  });
+  el.innerHTML = h + '</tbody></table>';
+}
+
+// ---- グラフ
+const COLS = [['WISH', 'GOAL'], ['REQ'], ['SPEC'], ['BD'], ['DD'], ['CODE'], ['CR'], ['UT'], ['IT'], ['ST'], ['AT'], ['CHG']], HEAD = ['要望記録 / 目的', '要求', '要件', '基本設計', '詳細設計', 'コード', 'コードレビュー', '単体テスト', '結合テスト', 'システムテスト', '受入テスト', '変更'];
+const NW = 170, NH = 46, GAPY = 12, GAPX = 36, TOP = 30;
+function trunc(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+function renderGraph(el) {
+  const pos = new Map();
+  let maxY = 0;
+  COLS.forEach((ps, c) => {
+    const list = D.items.filter(i => ps.includes(i.prefix)).sort((a, b) => ps.indexOf(a.prefix) - ps.indexOf(b.prefix) || a.id.localeCompare(b.id));
+    list.forEach((i, k) => { pos.set(i.id, {x: 10 + c * (NW + GAPX), y: TOP + k * (NH + GAPY)}); maxY = Math.max(maxY, TOP + (k + 1) * (NH + GAPY)); });
+  });
+  const hl = sel ? new Set([sel, ...walk(sel, parents, new Set()), ...walk(sel, children, new Set())]) : null;
+  const auxHl = sel ? new Set(D.edges.filter(e => e.kind !== 'trace' && (e.s === sel || e.t === sel)).flatMap(e => [e.s, e.t])) : new Set();
+  const w = 10 + COLS.length * (NW + GAPX);
+  let s = `<svg width="${w}" height="${maxY + 10}" viewBox="0 0 ${w} ${maxY + 10}">`;
+  HEAD.forEach((t, c) => { s += `<text class="colhead" x="${10 + c * (NW + GAPX)}" y="16">${t}</text>`; });
+  D.edges.forEach(e => {
+    const a = pos.get(e.s), b = pos.get(e.t);
+    if (!a || !b) return;
+    const aux = e.kind !== 'trace';
+    if (aux && !(sel && (e.s === sel || e.t === sel))) return;
+    const [l, r] = a.x <= b.x ? [a, b] : [b, a];
+    const x1 = l.x + NW, y1 = l.y + NH / 2, x2 = r.x, y2 = r.y + NH / 2, m = (x1 + x2) / 2;
+    const on = !hl || (aux || (hl.has(e.s) && hl.has(e.t)));
+    s += `<path class="edge${aux ? ' aux' : ''}${on && hl && !aux ? ' hl' : ''}${on ? '' : ' dim'}" d="M${x1},${y1} C${m},${y1} ${m},${y2} ${x2},${y2}"/>`;
+  });
+  D.items.forEach(i => {
+    const p = pos.get(i.id);
+    const dim = (hl && !hl.has(i.id) && !auxHl.has(i.id)) || (filtering() && !pass(i)) || i.status === '取り下げ';
+    s += `<g class="node${sel === i.id ? ' sel' : ''}${dim ? ' dim' : ''}" data-id="${esc(i.id)}" transform="translate(${p.x},${p.y})">` +
+         `<rect width="${NW}" height="${NH}" rx="6" style="stroke:${COL[i.prefix]}"/>` +
+         `<text x="8" y="18" font-size="12" font-weight="700" fill="${COL[i.prefix]}">${esc(i.id)}</text>` +
+         `<text x="${NW - 8}" y="18" font-size="10" text-anchor="end" fill="var(--muted)">${esc(i.status)}</text>` +
+         `<text x="8" y="36" font-size="12" fill="var(--fg)">${esc(trunc(i.title, 12))}</text></g>`;
+  });
+  el.innerHTML = '<p class="st">ノードをクリックすると、上流（要望・目的）と下流（V 字の各段）を強調します。変更記録を選ぶと、影響を受ける項目への点線を表示します。</p>' + s + '</svg>';
+}
+
+// ---- 詳細
+// ---- Mermaid の図（本文の ```mermaid ブロック。ライブラリは HTML に同梱される）
+const diagrams = [];            // いま表示中の本文にある図のソース（添字は data-diagram）
+const diagramCache = new Map(); // ソース → {svg} または {error}
+let diagramSeq = 0, mermaidReady = false;
+function diagramBox(src) {
+  const k = diagrams.push(src) - 1;
+  // 描画できるまで（描画できないときも）ソースを表示する
+  return `<div class="diagram" data-diagram="${k}"><pre><code>${esc(src)}</code></pre></div>`;
+}
+function initMermaid() {
+  if (mermaidReady) return true;
+  if (typeof mermaid === 'undefined') return false;
+  mermaid.initialize({startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true, theme: 'neutral'});
+  mermaidReady = true;
+  return true;
+}
+function diagramView(src, r) {
+  const source = `<pre><code>${esc(src)}</code></pre>`;
+  if (r.svg) return `<div class="svgbox">${r.svg}</div><details><summary>ソース</summary>${source}</details>`;
+  return `<p class="err">図を描画できません: ${esc(r.error).replace(/\n/g, '<br>')}</p>${source}`;
+}
+async function renderDiagrams(root) {
+  const found = root.querySelectorAll ? [...root.querySelectorAll('.diagram')] : [];
+  // 非同期の途中で本文が作り直されても添字がずれないよう、先にソースを取り出す
+  const targets = found.map(node => [node, diagrams[Number(node.dataset.diagram)]]).filter(([, s]) => s !== undefined);
+  if (!targets.length) return;
+  if (!initMermaid()) {
+    targets.forEach(([node, src]) => { node.innerHTML = `<p class="st">図を描画するライブラリがこの HTML に入っていないため、ソースを表示しています。</p><pre><code>${esc(src)}</code></pre>`; });
+    return;
+  }
+  for (const [node, src] of targets) {
+    let r = diagramCache.get(src);
+    if (!r) {
+      const id = 'mmd' + (++diagramSeq);
+      try { r = {svg: (await mermaid.render(id, src)).svg}; }
+      catch (e) {
+        r = {error: String((e && e.message) || e)};
+        const stray = document.getElementById('d' + id); if (stray && stray.remove) stray.remove();   // 失敗したときに残る作業用の要素
+      }
+      diagramCache.set(src, r);
+    }
+    if (node.isConnected !== false) node.innerHTML = diagramView(src, r);    // 別の項目に移っていたら、書き込まない
+  }
+}
+
+function md(text) {
+  const inline = s => esc(s)
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, t, u) => {
+      const m = u.match(/([A-Z]+-\d+)\.md$/);
+      if (m && items.has(m[1])) return `<a class="ref" data-id="${m[1]}">${t}</a>`;
+      const v = u.replace(/[\u0000-\u0020\u007f-\u009f]/g, '');   // ブラウザは URL 中のタブ・改行・制御文字を無視するため、判定の前に取り除く
+      const safe = /^(https?:\/\/|mailto:)/i.test(v) || (!/^[a-z][a-z0-9+.-]*:/i.test(v) && !v.startsWith('//'));  // 相対パスと http(s)・mailto のみ（//host は外部扱いで除く）
+      return safe ? `<a href="${u}" target="_blank" rel="noopener">${t}</a>` : t;
+    })
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  let out = '', list = null, fence = null, lang = '';
+  const block = (src, l) => l === 'mermaid' ? diagramBox(src) : `<pre><code>${esc(src)}</code></pre>`;
+  const close = () => { if (list) { out += `</${list}>`; list = null; } };
+  text.split('\n').forEach(line => {
+    let m;
+    if (fence !== null) {
+      if (/^```/.test(line)) { out += block(fence.join('\n'), lang); fence = null; } else fence.push(line);
+    }
+    else if ((m = line.match(/^```(\w*)/))) { close(); fence = []; lang = m[1].toLowerCase(); }
+    else if ((m = line.match(/^(#{1,3}) (.*)/))) { close(); out += `<h2>${inline(m[2])}</h2>`; }
+    else if ((m = line.match(/^- (.*)/))) { if (list !== 'ul') { close(); out += '<ul>'; list = 'ul'; } out += `<li>${inline(m[1])}</li>`; }
+    else if ((m = line.match(/^(\d+)\. (.*)/))) { if (list !== 'ol') { close(); out += '<ol>'; list = 'ol'; } out += `<li value="${m[1]}">${inline(m[2])}</li>`; }
+    else if (line.trim()) { close(); out += `<p>${inline(line)}</p>`; }
+    else close();
+  });
+  close();
+  if (fence !== null) out += block(fence.join('\n'), lang);
+  return out;
+}
+const refLink = id => `<a class="ref" data-id="${esc(id)}"><span class="id">${esc(id)}</span> ${esc((items.get(id) || {}).title || '')}</a>`;
+let editing = false, message = '', draft = null, saving = false;  // draft: 編集中の本文（保存に失敗しても、再描画しても失わない）
+function statusControl(i) {
+  if (!EDITABLE) return '';
+  const opts = (D.statuses[i.prefix] || []).map(s => `<option${s === i.status ? ' selected' : ''}>${esc(s)}</option>`).join('');
+  return `<h3>状態を変更</h3><p><select id="st-edit" data-id="${esc(i.id)}">${opts}</select></p>`;
+}
+function bodyControl(i) {
+  if (!EDITABLE) return `<h3>本文</h3><div class="body">${md(i.body)}</div>`;
+  if (!editing) return `<h3>本文 <button id="edit-body">編集</button></h3><div class="body">${md(i.body)}</div>`;
+  return `<h3>本文を編集（Markdown）</h3><textarea id="body-edit" rows="16" style="width:100%;font:12px/1.5 ui-monospace,Menlo,monospace">${esc(draft === null ? i.body : draft)}</textarea>` +
+         `<p><button id="save-body" data-id="${esc(i.id)}"${saving ? ' disabled' : ''}>保存</button> <button id="cancel-body">キャンセル</button></p>` +
+         `<p class="st">保存すると版（x-rm-version）が 1 上がります。「関連」リンクは自動生成のため、ここには表示されません。</p>`;
+}
+async function save(payload) {
+  if (saving) return;
+  saving = true; render();
+  const target = payload.id;
+  try {
+    const res = await fetch('/api/save', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+    const j = await res.json().catch(() => ({ok: false, errors: ['サーバの応答を読めませんでした']}));
+    if (j.ok) { D = j.data; items = new Map(D.items.map(x => [x.id, x])); indexEdges(); fillStatusFilter(); summary();
+      if (payload.body !== undefined) { editing = false; draft = null; }   // 状態だけの保存では、編集中の本文を消さない
+      message = '';
+    } else if (sel === target) message = j.errors.join('\n');              // 保存の途中で別の項目に移っていたら、その画面にエラーを出さない
+  } catch (e) {
+    if (sel === target) message = 'サーバに接続できませんでした（serve が止まっていないか確認してください）。入力した内容は、この画面に残っています。';
+  } finally {
+    saving = false;
+  }
+  render();
+}
+function renderDetail() {
+  const el = document.getElementById('detail');
+  diagrams.length = 0;
+  if (!sel) { el.innerHTML = '<p class="empty">項目を選ぶと詳細を表示します。</p>'; return; }
+  const i = items.get(sel);
+  const dl = Object.entries(i.fields).filter(([k]) => !SKIP.has(k)).map(([k, v]) => `<dt>${esc(LABEL[k] || k)}</dt><dd>${esc(v)}</dd>`).join('');
+  const up = [...(parents.get(sel) || [])].sort(), down = [...(children.get(sel) || [])].sort();
+  const aux = D.edges.filter(e => e.kind !== 'trace' && e.s === sel).map(e => [LABEL[e.kind], e.t]);
+  const rev = D.edges.filter(e => e.kind === 'affects' && e.t === sel).map(e => ['この項目を対象とする変更', e.s]);
+  const wishRefs = D.edges.filter(e => e.kind === 'trace' && e.t === sel && e.ref && e.ref.includes('#')).map(e => e.ref);
+  const section = (t, ids) => ids.length ? `<h3>${t}</h3><ul>${ids.map(x => `<li>${refLink(x)}</li>`).join('')}</ul>` : '';
+  el.innerHTML = `<div>${chip(i.prefix)}<span class="id">${esc(i.id)}</span></div><h2>${esc(i.title)}</h2><dl>${dl}</dl>` +
+    (wishRefs.length ? `<h3>参照している要望の項目</h3><p>${wishRefs.map(esc).join('、')}</p>` : '') +
+    section('上流（この項目の根拠）', up) + section('下流（この項目から導かれる項目）', down) +
+    [...new Set(aux.map(a => a[0]))].map(l => section(l, aux.filter(a => a[0] === l).map(a => a[1]))).join('') +
+    section('この項目を対象とする変更', rev.map(r => r[1])) +
+    statusControl(i) + (message ? `<p class="err">保存できませんでした:<br>${esc(message).replace(/\n/g, '<br>')}</p>` : '') +
+    bodyControl(i) + `<h3>ファイル</h3><p class="st">${esc(i.path)}</p>`;
+  renderDiagrams(el).catch(e => console.error(e));
+}
+
+// ---- 描画・イベント
+function renderView() {
+  ({matrix: renderMatrix, graph: renderGraph, progress: renderProgress}[view])(document.getElementById('view'));
+}
+function render() { renderView(); renderDetail(); }
+function select(id) { if (id !== sel) { editing = false; message = ''; draft = null; } sel = items.has(id) ? id : null; if (sel) history.replaceState(null, '', '#' + sel); render(); }
+document.addEventListener('click', e => {
+  if (e.target.id === 'edit-body') { editing = true; message = ''; draft = items.get(sel).body; return renderDetail(); }
+  if (e.target.id === 'cancel-body') { editing = false; message = ''; draft = null; return renderDetail(); }
+  if (e.target.id === 'save-body') { draft = document.getElementById('body-edit').value; return save({id: e.target.dataset.id, body: draft}); }
+  if (e.target.closest('textarea, select')) return;
+  const t = e.target.closest('[data-id]');
+  if (t) select(t.dataset.id);
+});
+document.addEventListener('input', e => { if (e.target.id === 'body-edit') draft = e.target.value; });
+document.addEventListener('change', e => {
+  if (e.target.id === 'st-edit') save({id: e.target.dataset.id, status: e.target.value});
+});
+['matrix', 'graph', 'progress'].forEach(v => document.getElementById('tab-' + v).onclick = () => {
+  view = v;
+  ['matrix', 'graph', 'progress'].forEach(x => document.getElementById('tab-' + x).classList.toggle('on', view === x));
+  document.getElementById('view').scrollTo(0, 0);
+  render();
+});
+q.oninput = stSel.onchange = renderView;  // 検索・絞り込みは一覧だけを描き直す（編集中の詳細パネルを作り直さない）
+summary();
+select(location.hash.slice(1));
+</script>
+</body>
+</html>
