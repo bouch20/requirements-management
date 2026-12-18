@@ -12,11 +12,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Summarize PR impact
@@ -40,7 +40,7 @@ jobs:
         run: python3 scripts/trace.py progress --evidence artifacts/evidence.json >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve verification evidence
         if: always() && hashFiles('artifacts/evidence.json') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: verification-${{ github.sha }}-${{ github.run_attempt }}
           path: artifacts/evidence.json
