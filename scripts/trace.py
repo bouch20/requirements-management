@@ -15,6 +15,10 @@
 --root の既定は knowledge/（バンドルのルート）。
 """
 import argparse
+import ast
+import json
+import datetime
+import subprocess
 import hashlib
 import os
 import re
@@ -142,6 +146,7 @@ def load(root):
                 errors.append(f"{p}: frontmatter を読めない")
                 continue
             meta["_path"], meta["_prefix"], meta["_id"] = p, prefix, p.stem
+            meta["_body"] = split_body(body)[0]
             meta["_numbers"] = set(re.findall(r"(?m)^(\d+)\. ", body))
             items[p.stem] = meta
     return items, errors
@@ -198,9 +203,147 @@ def find_repo_root(root):
     return None
 
 
+CHECKS = {"CR", "UT", "IT", "ST", "AT"}
+DECISIONS = ("確認中", "影響あり", "影響なし")
+
+
+def definition_names(src):
+    names = set()
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            names.add(node.id)
+    return names
+
+
+def closure(seeds, links):
+    seen = set(seeds)
+    pending = list(seen)
+    while pending:
+        for target in links.get(pending.pop(), []):
+            if target not in seen:
+                seen.add(target)
+                pending.append(target)
+    return seen
+
+
+def live_links(items):
+    live = set(_live(items, items))
+    links = {i: set() for i in live}
+    for parent, kids in _children(items).items():
+        if parent in live:
+            links[parent].update(live.intersection(kids))
+    return links
+
+
+def orphans(items, links):
+    roots = {i for i in links if items[i]["_prefix"] == "GOAL"}
+    return sorted(i for i in links.keys() - closure(roots, links) if KINDS[items[i]["_prefix"]][2])
+
+
+def exemption(m, child):
+    value = get(m, "exempt-" + child.lower())
+    if not isinstance(value, str) or child not in CHECKS or KINDS[child][3] != m["_prefix"]:
+        return None
+    parts = [s.strip() for s in value.split("|")]
+    if len(parts) == 4 and all(parts) and DATE_RE.fullmatch(parts[2]):
+        try:
+            datetime.date.fromisoformat(parts[2])
+            if parts[3].isdecimal():
+                return value
+        except ValueError:
+            pass
+    return None
+
+
+def is_excluded(m, child):
+    reason = exemption(m, child)
+    return bool(reason and reason.split("|")[-1].strip() == get(m, "version"))
+
+
+def audit(items):
+    links = live_links(items)
+    result = {"orphans": orphans(items, links), "gaps": {}, "excluded": {}, "impact": {}, "checks": {}}
+    for child, parent in V_PAIRS:
+        for i in sorted(links):
+            if items[i]["_prefix"] != parent or any(items[k]["_prefix"] == child for k in links[i]):
+                continue
+            if is_excluded(items[i], child):
+                result["excluded"].setdefault(i, {})[child] = exemption(items[i], child)
+            else:
+                result["gaps"].setdefault(i, []).append(child)
+
+    # 変更の候補に、共有設計経由の影響を区別して含める。
+    for i in links:
+        if items[i]["_prefix"] == "REQ":
+            for ref in link_values(items[i], "sources"):
+                source = ref.split("#")[0]
+                if source in links:
+                    links[source].add(i)
+    upstream = {}
+    for parent, kids in links.items():
+        for kid in kids:
+            upstream.setdefault(kid, set()).add(parent)
+    result["shared"] = {}
+    for i in sorted(links):
+        m = items[i]
+        if m["_prefix"] == "CHG":
+            direct = set(link_values(m, "affects")) & links.keys()
+            candidates = closure(direct, links) - direct - {i}
+            designs = {j for j in candidates | direct if items[j]["_prefix"] in ("BD", "DD", "CODE")}
+            ancestors = closure(designs, upstream)
+            peers = {j for j in ancestors if items[j]["_prefix"] in ("SPEC", "BD", "DD")}
+            peers.update(k for j in ancestors for k in links[j] if items[k]["_prefix"] in CHECKS)
+            result["shared"][i] = sorted(peers - candidates - direct)
+            candidates.update(result["shared"][i])
+            result["impact"][i] = {k: get(m, "impact-" + k) or "確認中" for k in sorted(candidates)}
+
+    # 検証時の対象、その上流、および対象配下の実装を指紋化。共有設計の別の枝は含めない。
+    repo = find_repo_root(next(iter(items.values()))["_path"]) if items else None
+    hashes, file_hashes = {}, {}
+    for i in links:
+        m = items[i]
+        source = ""
+        path = get(m, "path")
+        if repo and isinstance(path, str) and path and m["_prefix"] in ("CODE", "UT", "IT"):
+            file = (repo / path).resolve()
+            if repo in file.parents and file.is_file():
+                if file not in file_hashes:
+                    file_hashes[file] = hashlib.sha256(file.read_bytes()).hexdigest()
+                source = file_hashes[file]
+        fields = {k: v for k, v in m.items() if not k.startswith(("_", P+"audit-", P+"impact-", P+"exempt-"))
+                  and k not in ("status", P+"status")}
+        if m["_prefix"] == "CODE":
+            fields["status"] = get(m, "status")
+        hashes[i] = body_revision(json.dumps([fields, m["_body"], source], sort_keys=True))
+    for i in sorted(links):
+        m = items[i]
+        if m["_prefix"] not in CHECKS:
+            continue
+        targets = upstream.get(i, set())
+        scope = closure(targets, upstream) | closure(targets, links)
+        scope = sorted({j for j in scope if items[j]["_prefix"] not in CHECKS} | {i})
+        digest = body_revision(json.dumps([(j, hashes[j]) for j in scope]))
+        saved = get(m, "audit-hash")
+        state = "未検証"
+        if saved and saved != digest:
+            state = "再検証必要"
+        elif get(m, "audit-result") == "不合格":
+            state = "不合格"
+        elif get(m, "status") == "検証済":
+            state = "検証済" if saved and get(m, "audit-evidence") and get(m, "audit-result") == "合格" else "証跡未登録"
+        result["checks"][i] = {"state": state, "hash": digest, "versions": ", ".join(
+            f"{j}@{get(items[j], 'version')}" for j in scope)}
+    return result
+
+
 def collect_errors(root):
     items, errors = load(root)
     repo = find_repo_root(root)
+    definitions = {}
+    for orphan in orphans(items, live_links(items)):
+        errors.append(f"{orphan}: 孤立（有効な目的から到達できない）")
     index = root / "index.md"
     if not index.exists():
         errors.append(f"{index}: バンドルのルートに index.md が必要")
@@ -267,6 +410,17 @@ def collect_errors(root):
                 err(f"{P}level は {sorted(CHANGE_LEVEL)} のいずれか")
             if get(m, "reason") and get(m, "reason") not in CHANGE_REASON:
                 err(f"{P}reason は {sorted(CHANGE_REASON)} のいずれか")
+        if any(key.startswith(P + "audit-") for key in m):
+            fields = ("hash", "versions", "time", "commit", "result", "evidence")
+            if (prefix not in CHECKS or not all(get(m, "audit-" + k) for k in fields)
+                    or get(m, "audit-result") not in ("合格", "不合格")
+                    or not re.fullmatch(r"[0-9a-f]{64}", get(m, "audit-hash") or "")):
+                err("検証記録の対象・証跡・判定またはハッシュが不正")
+        for key in m:
+            if key.startswith(P+"exempt-") and not exemption(m, key[len(P+"exempt-"):].upper()):
+                err(f"{key}: 対応する検証工程の 理由 | 承認者 | YYYY-MM-DD | 版 が必要")
+            if key.startswith(P+"impact-") and (prefix != "CHG" or key[len(P+"impact-"):] not in items or m[key] not in DECISIONS):
+                err(f"{key}: 変更の影響判定が不正")
         # --- リンク
         allowed = allowed_link_keys(prefix)
         for key in LINK_LABELS:
@@ -300,8 +454,17 @@ def collect_errors(root):
                 err(f"{P}path {path} が存在しない")
             else:
                 src = target_file.read_text(encoding="utf-8")
+                symbols = src
+                if target_file.suffix == ".py":
+                    try:
+                        if target_file not in definitions:
+                            definitions[target_file] = definition_names(src)
+                        symbols = definitions[target_file]
+                    except SyntaxError as exc:
+                        err(f"{path} Python 構文エラー（{exc.lineno} 行）")
+                        continue
                 for sym in link_values(m, "symbols"):
-                    if sym not in src:
+                    if sym not in symbols:
                         err(f"{P}symbols の {sym!r} が {path} に見つからない")
         # --- 本文の関連リンク（OKF のグラフの辺）
         _, _, body = parse(p)
@@ -400,9 +563,15 @@ def progress(items):
     kids = _kids_fn(items)
     live = lambda ids: _live(items, ids)
 
+    report = audit(items)
+
     def verif(targets, child):
         """targets の各項目に対する child 種別の確認の状況。検証済 / 未検証 / なし。"""
-        per = [live(kids(t, child)) for t in targets]
+        per = [live(kids(t, child)) for t in targets if child not in report["excluded"].get(t, {})]
+        if targets and not per:
+            return "対象外"
+        if any(report["checks"][x]["state"] in ("再検証必要", "不合格") for ps in per for x in ps):
+            return "未検証"
         if not any(per):
             return "なし"
         if all(per) and all(get(items[x], "status") == "検証済" for ps in per for x in ps):
@@ -433,7 +602,7 @@ def progress(items):
                    "impl": {k: sum(1 for s in ss if specs[s]["impl"] == k) for k in ("実装済", "一部", "未実装")},
                    "st": {k: sum(1 for s in ss if specs[s]["verif"]["st"] == k) for k in ("検証済", "未検証", "なし")},
                    "at": verif([r], "AT")}
-    return {"specs": specs, "reqs": reqs}
+    return {"specs": specs, "reqs": reqs, "audit": report}
 
 
 def vmodel(items):
@@ -444,7 +613,7 @@ def vmodel(items):
               for p in ("REQ", "SPEC", "BD", "DD", "CODE", "CR", "UT", "IT", "ST", "AT")]
     pairs = []
     for child, parent in V_PAIRS:
-        parents = live(parent)
+        parents = [i for i in live(parent) if not is_excluded(items[i], child) or _live(items, kids(i, child))]
         pairs.append({"child": child, "parent": parent, "total": len(parents),
                       "covered": sum(1 for i in parents if any(get(items[c], "status") != "取り下げ" for c in kids(i, child)))})
     return {"levels": levels, "pairs": pairs}
@@ -470,6 +639,7 @@ def viewer_data(root, editable=False):
             "body": text, "path": os.path.relpath(m["_path"], root),
         })
         if editable:
+            data_items[-1]["record_revision"] = body_revision(m["_path"].read_text(encoding="utf-8"))
             data_items[-1]["body_revision"] = body_revision(text)
         _, _, key, _ = KINDS[m["_prefix"]]
         for k in ([key] if key else []) + (["sources"] if m["_prefix"] == "REQ" else []):
@@ -596,17 +766,57 @@ def set_frontmatter_value(head, key, value):
     return "".join(lines)
 
 
-def save_item(root, id_, status=None, body=None, *, expected_revision=None):
-    """状態・本文を更新する。新たな不整合が生じる場合は元に戻す。(ok, errors) を返す。
+def audit_update(root, items, id_, action):
+    """保存できる診断項目を限定し、画面を開いた後の対象変更も検出する。"""
+    if not isinstance(action, dict) or not all(isinstance(v, str) for v in action.values()):
+        raise ValueError("診断の入力形式が不正")
+    report = audit(items)
+    kind, target = action.get("kind"), action.get("target")
+    value = action.get("value", "").strip()
+    if kind == "impact" and target in report["impact"].get(id_, {}) and value in DECISIONS:
+        return {"impact-" + target: value}, None
+    now = datetime.datetime.now().astimezone()
+    if kind == "exclude" and target in CHECKS:
+        key = "exempt-" + target.lower()
+        if target in report["excluded"].get(id_, {}):
+            return {key: None}, None
+        if target in report["gaps"].get(id_, []):
+            approver = action.get("approver", "").strip()
+            if not value or not approver or "|" in value + approver:
+                raise ValueError("理由と承認者が必要（縦線は使用不可）")
+            return {key: f"{value} | {approver} | {now.date()} | {get(items[id_], 'version')}"}, None
+    if kind == "verify" and id_ in report["checks"] and value in ("合格", "不合格"):
+        check = report["checks"][id_]
+        if action.get("hash") != check["hash"]:
+            raise ValueError("検証対象が変更されたため再読み込みが必要")
+        evidence = action.get("evidence", "").strip()
+        if not evidence:
+            raise ValueError("検証の証跡が必要")
+        repo = find_repo_root(root)
+        commit = "不明"
+        if repo:
+            try:
+                commit = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=repo,
+                                                 stderr=subprocess.DEVNULL, timeout=5, text=True).strip()
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return {"audit-hash": check["hash"], "audit-versions": check["versions"],
+                "audit-commit": commit, "audit-time": now.isoformat(timespec="seconds"),
+                "audit-result": value, "audit-evidence": evidence}, "検証済" if value == "合格" else "実装中"
+    raise ValueError("診断の対象または判定が不正")
+
+
+def save_item(root, id_, status=None, body=None, *, expected_revision=None, action=None):
+    """状態・本文・診断記録を更新する。新たな不整合が生じる場合は元に戻す。(ok, errors) を返す。
 
     保存は 1 件ずつ直列に処理する。読んでから書くまでの間にファイルが別の手段で変更されたときは、
     他者の変更を消さないよう、保存せずに競合として報告する。
     """
     with SAVE_LOCK:
-        return _save_item(root, id_, status, body, expected_revision)
+        return _save_item(root, id_, status, body, expected_revision, action)
 
 
-def _save_item(root, id_, status, body, expected_revision):
+def _save_item(root, id_, status, body, expected_revision, action):
     items, load_errors = load(root)
     if load_errors:
         return False, load_errors
@@ -614,7 +824,7 @@ def _save_item(root, id_, status, body, expected_revision):
         return False, [f"{id_} は存在しない"]
     m = items[id_]
     p, prefix = m["_path"], m["_prefix"]
-    if status is None and body is None:
+    if action is None and status is None and body is None:
         return False, ["変更する内容がない"]
     if status is not None and status not in STATUS_BY_KIND.get(prefix, STATUS):
         return False, [f"状態 {status!r} はこの種別では使えない"]
@@ -627,6 +837,20 @@ def _save_item(root, id_, status, body, expected_revision):
     text, block = split_body(old_body)
     if expected_revision is not None and expected_revision != body_revision(text):
         return False, [f"{id_} の本文は画面を開いた後に変更された。入力内容を控え、画面を再読み込みしてから変更を反映する"]
+    if action is not None:
+        if status is not None or body is not None or not isinstance(action, dict) or action.get("revision") != body_revision(old_text):
+            return False, ["診断の保存には最新の記録が必要。再読み込みしてください"]
+        try:
+            updates, status = audit_update(root, items, id_, action)
+        except ValueError as exc:
+            return False, [str(exc)]
+        for key, value in updates.items():
+            if value is None:
+                head = re.sub(rf"(?m)^[ \t]*{re.escape(P+key)}[ \t]*:.*\n", "", head)
+            elif len(value.splitlines()) != 1 or value != value.strip() or value.startswith(("[", "#")) or ": " in value or " #" in value:
+                return False, ["診断項目は改行や YAML の特殊記号を含まない文字列にしてください"]
+            else:
+                head = set_frontmatter_value(head, P + key, value)
     baseline = set(collect_errors(root))
     if status is not None:
         head = set_frontmatter_value(head, P + "status", status)
@@ -718,7 +942,7 @@ def make_server(root, port):
                 revision = req.get("body_revision")
                 if body is not None and (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)):
                     raise ValueError("本文を保存するには画面で取得した body_revision が必要")
-                ok, errs = save_item(root, id_, status, body, expected_revision=revision if body is not None else None)
+                ok, errs = save_item(root, id_, status, body, expected_revision=revision if body is not None else None, action=req.get("action"))
                 code = 200 if ok else 400
                 res = {"ok": ok, "errors": [e.replace(str(root) + os.sep, "") for e in errs]}
                 if ok:

@@ -55,9 +55,9 @@ vm.createContext(ctx);
 vm.runInContext(code.replace('const EDITABLE = ' + (editable ? 'true' : 'false'), 'const EDITABLE = ' + editable), ctx);
 const out = vm.runInContext(`(() => {
   const out = {views: {}, details: []};
-  ['matrix', 'graph', 'progress'].forEach(v => {
+  ['matrix', 'graph', 'progress', 'audit'].forEach(v => {
     const e = {innerHTML: ''};
-    ({matrix: renderMatrix, graph: renderGraph, progress: renderProgress}[v])(e);
+    ({matrix: renderMatrix, graph: renderGraph, progress: renderProgress, audit: renderAudit}[v])(e);
     out.views[v] = e.innerHTML;
   });
   out.summary = document.getElementById('summary').innerHTML;
@@ -70,7 +70,7 @@ const out = vm.runInContext(`(() => {
 console.log(JSON.stringify(out));
 """
 
-ALLOWED_TAGS = {"table", "thead", "tbody", "tr", "td", "th", "div", "span", "a", "br", "b", "p", "h2", "h3", "ul", "ol", "li", "dl", "dt",
+ALLOWED_TAGS = {"table", "thead", "tbody", "tr", "td", "th", "div", "span", "a", "br", "b", "p", "h2", "h3", "input", "ul", "ol", "li", "dl", "dt",
                 "dd", "select", "option", "button", "textarea", "code", "pre", "svg", "g", "rect", "text", "path", "line"}
 
 
@@ -246,6 +246,49 @@ class NodeCase(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node が使えない")
 class TestViewerFilters(NodeCase):
+    def test_audit_lists_partial_gaps_and_separates_coverage(self):
+        out = self.run_js("""(() => {
+          const e={}; auditGroup='対応漏れ'; renderAudit(e);
+          const table={}; renderMatrix(table);
+          return [e.innerHTML,table.innerHTML];
+        })()""")
+        for id_ in ("DD-012", "CODE-013"):
+            self.assertIn(id_, out[0])
+            self.assertIn(id_+" 未登録", out[1])
+        for label in ("工程登録", "コード実装済", "単体テスト 検証済", "証跡未登録"):
+            self.assertIn(label, out[0])
+
+    def test_matrix_and_progress_reverse_lookup_for_each_stage(self):
+        counts = self.run_js(r"""['UT','CR','IT','ST','AT','CODE','BD','DD','GOAL','WISH'].map(k=>{
+          q.value=k+'-001';
+          let a={}, b={}; renderMatrix(a); renderProgress(b);
+          return [a,b].map(e=>e.innerHTML.match(/行中 (\d+) 行/)?.[1]);
+        })""")
+        for a,b in counts:
+            self.assertTrue(a)
+            self.assertEqual(a,b)
+
+    def test_route_hides_sibling_and_marks_inferred_edges(self):
+        graph = self.run_js("""(() => {
+          route.checked=true; sel='SPEC-001';
+          const el={querySelector(){return null}}; renderGraph(el);
+          return el.innerHTML;
+        })()""")
+        self.assertIn('data-id="ST-001"', graph)
+        self.assertNotIn('data-id="ST-002"', graph)
+        self.assertIn('edge derived', graph)
+        self.assertIn('工程順から推定', graph)
+
+    def test_incoming_related_is_visible_and_clickable(self):
+        html = self.run_js("""(() => {
+          D.edges.push({kind:'related',s:'REQ-002',t:'REQ-001'});
+          sel='REQ-001'; renderDetail();
+          return document.getElementById('detail').innerHTML;
+        })()""")
+        self.assertIn("関連の参照元", html)
+        self.assertIn('data-id="REQ-002"', html)
+
+
     def test_graph_follows_the_selected_requirement_through_shared_design(self):
         out = self.run_js("""(() => {
           const pairs = graphEdges.filter(e => e.kind === 'trace').map(e => [e.s, e.t]);

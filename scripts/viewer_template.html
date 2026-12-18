@@ -128,12 +128,30 @@ button { cursor: pointer; }
   .stage { padding:3px 7px; line-height:1.35; }
   #view > h3 + .st { margin:4px 0; }
 }
+.metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; }
+.metric,.decision { border:1px solid var(--line); border-radius:10px; background:var(--panel); padding:12px; font-size:13px; }
+.metric b { display:block; font-size:23px; font-variant-numeric:tabular-nums; }
+.track { margin:6px 0; border-radius:4px; background:var(--line); overflow:hidden; }
+.track div { height:5px; background:var(--accent); }
+.filters { display:flex; gap:6px; flex-wrap:wrap; margin:20px 0 12px; }
+.filters button[aria-pressed=true] { background:var(--accent); color:var(--panel); }
+.findings td { vertical-align:middle; overflow-wrap:anywhere; }
+.findings button,.findings .badge { white-space:nowrap; }
+.decision { margin:6px 0; }
+.decision input { max-width:100%; margin:4px 0; }
+.edge.derived { stroke-dasharray:6 4; }
+.edge.skip { stroke:var(--gap-fg); stroke-width:2.4; stroke-dasharray:3 4; }
+.node.warning rect { stroke:var(--gap-fg)!important; }
+.node.stale rect { stroke:#f79009!important; }
+.node.excluded rect { stroke-dasharray:4 3; }
+#detail dd { overflow-wrap:anywhere; }
+@media(max-width:600px){ .tabs button { padding:4px 8px; } .findings { min-width:500px; } }
 </style>
 </head>
 <body>
 <header>
   <h1>要求管理ビューア</h1>
-  <div class="tabs"><button id="tab-matrix" class="on">トレース表</button><button id="tab-graph">グラフ</button><button id="tab-progress">実装状況</button></div>
+  <div class="tabs"><button id="tab-matrix" class="on">トレース表</button><button id="tab-graph">グラフ</button><button id="tab-progress">実装状況</button><button id="tab-audit">診断</button></div>
   <input id="q" type="search" placeholder="ID・タイトル・本文を検索">
   <select id="st"><option value="">状態: すべて</option></select>
   <div class="toolbar">
@@ -141,7 +159,8 @@ button { cursor: pointer; }
     <details id="gaps"><summary id="gap-count"></summary><div class="popover" id="gap-list"></div></details>
     <details id="columns"><summary>表示列</summary><div class="popover" id="column-list"></div></details>
     <div class="controls" id="graph-tools" hidden>
-      <label><input type="checkbox" id="show-empty">空の工程を表示</label>
+      <label><input type="checkbox" id="route">選択経路のみ</label><label><input type="checkbox" id="show-empty">空の工程を表示</label>
+      <span class="st">実線 登録 · 破線 推定 · 赤点線 工程省略 · ⚠ 要確認</span>
       <button id="smaller" aria-label="縮小">−</button><button id="scale" title="等倍に戻す">100%</button><button id="larger" aria-label="拡大">＋</button>
       <button id="fit-width">幅に合わせる</button><button id="fit">全体表示</button>
     </div>
@@ -160,7 +179,7 @@ const EDITABLE = __EDITABLE__;
 let D = JSON.parse(document.getElementById('data').textContent);
 let items = new Map(D.items.map(i => [i.id, i]));
 const COL = {WISH: 'var(--WISH)', GOAL: 'var(--GOAL)', REQ: 'var(--REQ)', SPEC: 'var(--SPEC)', BD: 'var(--BD)', DD: 'var(--DD)', CODE: 'var(--CODE)', CR: 'var(--CR)', UT: 'var(--UT)', IT: 'var(--IT)', ST: 'var(--ST)', AT: 'var(--AT)', CHG: 'var(--CHG)'};
-const LABEL = {derives_from: '上位の目的', satisfies: '実現する要求', verifies: '検証する対象', realizes: '実現する要件', refines: '具体化する基本設計', reviews: 'レビューするコード', implements: '実装する詳細設計', path: 'ファイル', symbols: 'シンボル', sources: '要望の出典',
+const LABEL = {'audit-versions':'検証時の版','audit-result':'前回の判定','audit-time':'記録日時','audit-commit':'記録時のHEAD','audit-evidence':'証跡',derives_from: '上位の目的', satisfies: '実現する要求', verifies: '検証する対象', realizes: '実現する要件', refines: '具体化する基本設計', reviews: 'レビューするコード', implements: '実装する詳細設計', path: 'ファイル', symbols: 'シンボル', sources: '要望の出典',
                related: '関連', affects: '影響を受ける項目', status: '状態', owner: '担当', created: '作成日', version: '版',
                kind: '種別', source: '発生源', priority: '優先度', verification: '検証方法', rationale: '根拠',
                held: '開催日', from: '発言者', level: '変更レベル', reason: '変更理由'};
@@ -177,13 +196,13 @@ const q = document.getElementById('q'), stSel = document.getElementById('st');
 function fillStatusFilter() {
   const cur = stSel.value;
   stSel.length = 1;
-  [...new Set(D.items.map(i => i.status).filter(Boolean))].forEach(s => stSel.add(new Option('状態: ' + s, s)));
+  [...new Set([...D.items.map(i => i.status),...Object.values(D.progress.audit.checks).map(c=>c.state)].filter(Boolean))].forEach(s => stSel.add(new Option('状態: ' + s, s)));
   stSel.value = [...stSel.options].some(o => o.value === cur) ? cur : '';
 }
 fillStatusFilter();
 function pass(i, ref = '') {
   if (!i) return false;
-  if (stSel.value && i.status !== stSel.value) return false;
+  if (stSel.value && i.status !== stSel.value && checkState(i.id)!==stSel.value) return false;
   const t = q.value.trim().toLowerCase();
   if (/^wish-\d+#\d+$/.test(t)) {
     if (ref) return ref.toLowerCase() === t;
@@ -220,6 +239,7 @@ function processEdges() {
       const upstream = new Set(stage === 'CODE' ? [item.id] : []);
       const targets = [];
       for (const child of children.get(item.id) || []) {
+        if (items.get(child)?.status==='取り下げ') continue;
         if (items.get(child)?.prefix === check) targets.push(child);
         else for (const end of ends.get(child) || []) upstream.add(end);
       }
@@ -228,7 +248,9 @@ function processEdges() {
         for (const target of targets) {
           if (linked.get(source).has(target)) continue;
           linked.get(source).add(target);
-          edges.push({s: source, t: target, kind: 'trace'});
+          const sequence = ['CODE', ...checks];
+          const skipped = sequence.slice(sequence.indexOf(prefixOf(source))+1, sequence.indexOf(check));
+          edges.push({s:source,t:target,kind:'trace',derived:check!=='CR',skipped});
         }
       }
       ends.set(item.id, targets.length ? targets : upstream);
@@ -239,6 +261,7 @@ function processEdges() {
 
 function processSelection(id) {
   const selected = new Set([id]);
+  if (report().impact[id]) return new Set([id,...(items.get(id).fields.affects||[]),...Object.keys(report().impact[id])]);
   const isCheck = checks.has(items.get(id)?.prefix);
   const roots = isCheck ? parents.get(id) || [] : [id];
   for (const root of roots) {
@@ -260,22 +283,125 @@ function processSelection(id) {
   return selected;
 }
 
+const report = () => D.progress.audit;
+const stageName = p => D.vmodel.levels.find(l => l.prefix === p)?.label || p;
+const pairCounts = () => D.vmodel.pairs.map(p => [stageName(p.child), p.total - p.covered, p.child]);
+const checkState = id => report().checks[id]?.state;
+const stateOf = id => checkState(id) && checkState(id) !== '未検証' ? checkState(id) : items.get(id)?.status;
+function gapNote(id,k) {
+  return stageName(k) + (items.get(id).fields['exempt-'+k.toLowerCase()] ? ' 要再承認' : ' 未登録');
+}
+function issues(id) {
+  const a = report(), notes = [];
+  if (a.orphans.includes(id)) notes.push('孤立');
+  for (const k of a.gaps[id] || []) notes.push(gapNote(id,k));
+  if (['再検証必要','不合格','証跡未登録'].includes(checkState(id))) notes.push(checkState(id));
+  return notes;
+}
+function rowMatches(r) {
+  const ids = [r.g, r.r, r.s, ...LV.flatMap(([k]) => r[k])];
+  const change = items.get(q.value.trim().toUpperCase());
+  if (change?.prefix==='CHG' && pass(change)) {
+    const scope = processSelection(change.id);
+    return ids.some(id=>scope.has(id));
+  }
+  return !filtering() || r.wishes.some(ref => pass(items.get(ref.split('#')[0]), ref)) ||
+    ids.some(id => pass(items.get(id)));
+}
+function coverage(label, n, total, note='') {
+  const pct = total ? Math.round(n * 1000 / total) / 10 : 0;
+  return `<div class="metric"><span>${esc(label)}</span><b>${total ? pct+'%' : '—'}</b>
+    <div class="track"><div style="width:${pct}%"></div></div>${n} / ${total}<div class="st">${esc(note)}</div></div>`;
+}
+function renderAudit(el) {
+  const a = report(), pairs = D.vmodel.pairs;
+  const live = p => D.items.filter(i => i.prefix === p && i.status !== '取り下げ');
+  const code = live('CODE');
+  const metrics = [coverage('工程登録', pairs.reduce((n,p)=>n+p.covered,0), pairs.reduce((n,p)=>n+p.total,0)),
+                   coverage('コード実装済',code.filter(i=>i.status==='実装済').length,code.length)];
+  for (const k of checks) {
+    const all = live(k);
+    const count = state=>all.filter(i=>checkState(i.id)===state).length;
+    const note = ['証跡未登録','未検証','再検証必要','不合格'].filter(count).map(x=>x+' '+count(x)).join(' · ');
+    metrics.push(coverage(stageName(k)+' 検証済', count('検証済'), all.length, note));
+  }
+  let h = `<h2>トレーサビリティ診断</h2><p class="st">全体集計 · 工程登録は対象外を除いた成果物ごとの対応率です。検証率は現在の版に合格の証跡があるものを数えます。</p>
+    <div class="metrics">${metrics.join('')}</div>`;
+  const groups = ['対応漏れ','孤立','再検証必要','不合格','変更影響','対象外','証跡未登録','未検証'];
+  const rows = [];
+  function add(group,id,note,target='',stage='') {
+    if (filtering() && ![id,target].some(x=>pass(items.get(x)))) return;
+    rows.push({group,id,note,target,stage});
+  }
+  for (const [id,ks] of Object.entries(a.gaps)) ks.forEach(k=>add('対応漏れ',id,gapNote(id,k),'',k));
+  for (const id of a.orphans) add('孤立',id,'有効な目的から到達できません');
+  for (const [id,c] of Object.entries(a.checks)) if (c.state!=='検証済')
+    add(c.state,id, c.state==='証跡未登録' ? '検証済の記録あり・対象版の確認が必要' : stageName(prefixOf(id)));
+  for (const [id,targets] of Object.entries(a.impact)) for (const [target,status] of Object.entries(targets))
+    if (status==='確認中') add('変更影響',id,(a.shared[id].includes(target)?'設計経由':'下流')+' · 確認中',target);
+  for (const [id,ks] of Object.entries(a.excluded)) for(const [k,reason] of Object.entries(ks))
+    add('対象外',id,stageName(k)+' · '+reason);
+  const urgent = new Set(['対応漏れ','孤立','再検証必要','不合格']);
+  const inGroup = (r,g) => g==='すべて' || r.group===g || (g==='重要' && urgent.has(r.group));
+  const filters = ['すべて','重要',...groups];
+  h += '<h3>工程別の登録状況</h3><div class="filters">'+pairs.map(p=>`<button data-stage="${p.child}" title="登録漏れを確認">${esc(stageName(p.child))} ${p.covered}/${p.total}</button>`).join('')+'</div>';
+  h += '<h3>確認項目</h3><div class="filters">'+filters.map(g=>`<button data-group="${g}" aria-pressed="${g===auditGroup}">${g} ${rows.filter(r=>inGroup(r,g)).length}</button>`).join('')+'</div>';
+  const shown = rows.filter(r=>inGroup(r,auditGroup)&&(!auditStage||r.stage===auditStage));
+  if (auditStage) h += `<button data-group="対応漏れ">${esc(stageName(auditStage))} の絞り込みを解除 ×</button>`;
+  h += '<div id="audit-results"></div>';
+  h += shown.length ? '<table class="findings"><thead><tr><th>分類</th><th>対象</th><th>確認事項</th><th>経路</th></tr></thead><tbody>' +
+    shown.sort((x,y)=>groups.indexOf(x.group)-groups.indexOf(y.group)).map(r=>`<tr><td><span class="badge ${urgent.has(r.group)?'b-no':'b-part'}">${r.group}</span></td>
+      <td><button class="ref" data-id="${esc(r.id)}">${esc(r.id)}</button> ${esc(items.get(r.id).title)}</td>
+      <td>${r.target?refLink(r.target)+'<br>':''}${esc(r.note)}</td>
+      <td><button data-route="${esc(r.target||r.id)}">グラフ</button></td></tr>`).join('')+'</tbody></table>' : '<p class="empty">該当する項目はありません。</p>';
+  el.innerHTML = h;
+}
+let auditGroup = 'すべて', auditStage = '';
+function auditDetail(i) {
+  const a = report(), id = i.id, check = a.checks[id], choices = a.impact[id];
+  const editable = EDITABLE && !editing && !saving;
+  let h = issues(id).map(n=>`<span class="badge b-no">${esc(n)}</span>`).join(' ');
+  if (check) h+=`<p>現在の検証判定 · ${esc(check.state)}</p>`;
+  for (const k of a.gaps[id]||[]) {
+    const prev = i.fields['exempt-'+k.toLowerCase()];
+    if (prev) h+=`<p>期限切れ · ${esc(stageName(k))} · ${esc(prev)}</p>`;
+  }
+  if (choices) {
+    h += '<h3>影響候補</h3>';
+    for (const [target,v] of Object.entries(choices)) {
+      h += `<div class="decision">${refLink(target)}<br>${a.shared[id].includes(target)?'設計経由':'下流'} · ${editable?
+        `<select aria-label="${esc(target)} 影響判定" data-impact="${esc(target)}">${['確認中','影響あり','影響なし'].map(x=>`<option${x===v?' selected':''}>${x}</option>`).join('')}</select>`:esc(v)}</div>`;
+    }
+  }
+  for (const [chg,targets] of Object.entries(a.impact)) if (targets[id]) h+=`<p>影響候補 · ${refLink(chg)} · ${esc(targets[id])}</p>`;
+  for (const [k,reason] of Object.entries(a.excluded[id]||{}))
+    h+=`<p>${esc(stageName(k))} 対象外 · ${esc(reason)} ${editable?`<button data-exclude="${k}">承認解除</button>`:''}</p>`;
+  if (editable) {
+    for (const k of a.gaps[id]||[]) if (checks.has(k))
+      h+=`<div class="decision">${esc(stageName(k))}の対象外承認<br><input placeholder="理由"><input placeholder="承認者"><button data-exclude="${k}">対象外を記録</button></div>`;
+    if (check) h+=`<div class="decision">検証結果を記録<br><select id="outcome"><option>合格</option><option>不合格</option></select>
+      <input id="evidence" placeholder="証跡のURL・実行記録など"><button id="verify">記録</button></div>`;
+  }
+  return h;
+}
+function record(action) {
+  return save({id:sel, action:{...action,revision:items.get(sel).record_revision}});
+}
+
+
 // ---- サマリー
 function summary() {
-  const rows = D.rows, n = p => D.items.filter(i => i.prefix === p && i.status !== '取り下げ').length;
-  const cnt = k => new Set(rows.filter(r => r.s && !r[k].length).map(r => r.s)).size;
-  const noAt = new Set(rows.filter(r => r.r && !r.at.length).map(r => r.r)).size;  // 受入テストは要求に対するもの
-  const noSpec = new Set(rows.filter(r => r.r && !r.s).map(r => r.r)).size;
+  const n = p => D.items.filter(i => i.prefix === p && i.status !== '取り下げ').length;
   const counts = [['要望','WISH'], ['目的','GOAL'], ['要求','REQ'], ['要件','SPEC']];
   document.getElementById('summary').innerHTML = counts.map(([label, key]) =>
     `<span>${label}<b>${n(key)}</b></span>`).join('');
-  const gaps = [['要件', noSpec], ...LV.map(([key, label]) => [label, key === 'at' ? noAt : cnt(key)])];
+  const gaps = pairCounts();
   const gapCount = document.getElementById('gap-count');
   const missing = gaps.filter(([, count]) => count).length;
-  gapCount.textContent = `未対応 ${missing} 工程`;
+  gapCount.textContent = `登録漏れ ${missing} 工程`;
   gapCount.style.color = missing ? 'var(--gap-fg)' : 'var(--muted)';
-  document.getElementById('gap-list').innerHTML = gaps.map(([label, count]) =>
-    `<span>${label}なし <b>${count}</b></span>`).join('');
+  document.getElementById('gap-list').innerHTML = gaps.map(([label, count,k]) =>
+    `<button data-stage="${k}">${label}なし <b>${count}</b></button>`).join('');
 }
 
 // ---- トレース表
@@ -291,14 +417,12 @@ columnList.onchange = e => {
 };
 function cellOf(id) {
   const i = items.get(id);
-  return `<span class="id" data-id="${esc(id)}" style="cursor:pointer">${esc(id)}</span> <span class="status">${esc(i.status)}</span><span class="title">${esc(i.title)}</span>`;
+  return `<span class="id" data-id="${esc(id)}" style="cursor:pointer">${esc(id)}</span> <span class="status">${esc(stateOf(id))}</span><span class="title">${esc(i.title)}</span>`;
 }
 function renderMatrix(el) {
   const one = id => id ? `<td class="cell${sel === id ? ' sel' : ''}" data-id="${esc(id)}">${cellOf(id)}</td>` : '<td class="gap">未対応</td>';
   const many = ids => ids.length ? `<td>${ids.map(id => `<div class="cell${sel === id ? ' sel' : ''}" data-id="${esc(id)}" style="cursor:pointer">${cellOf(id)}</div>`).join('')}</td>` : '<td class="gap">未対応</td>';
-  const rows = D.rows.filter(r => !filtering() ||
-    r.wishes.some(ref => pass(items.get(ref.split('#')[0]), ref)) ||
-    [r.g, r.r, r.s, ...LV.flatMap(([k]) => r[k])].some(id => pass(items.get(id))));
+  const rows = D.rows.filter(rowMatches);
   const visible = columns.filter(([key]) => !hiddenColumns.has(key));
   let h = '<table class="matrix"><thead><tr><th>要求</th>' +
     visible.map(([, label]) => `<th>${label}</th>`).join('') + '</tr></thead><tbody>';
@@ -307,6 +431,16 @@ function renderMatrix(el) {
       if (key === 'wishes') {
         const links = r.wishes.map(ref => `<a class="ref" data-id="${esc(ref.split('#')[0])}">${esc(ref)}</a>`);
         return `<td>${links.join('<br>') || '−'}</td>`;
+      }
+      const pair = D.vmodel.pairs.find(p=>p.child===key.toUpperCase());
+      if (pair) {
+        const parents = pair.parent==='REQ'?[r.r]:pair.parent==='SPEC'?[r.s]:r[pair.parent.toLowerCase()];
+        const missing = parents.filter(id=>report().gaps[id]?.includes(pair.child));
+        const excluded = parents.filter(id=>report().excluded[id]?.[pair.child]);
+        if (missing.length || excluded.length) {
+          const notes = (ids,label,cls)=>ids.map(id=>`<button class="badge ${cls}" data-id="${esc(id)}">${esc(id)} ${label}</button>`).join(' ');
+          return '<td>'+r[key].map(id=>'<div>'+cellOf(id)+'</div>').join('')+notes(missing,'未登録','b-no')+notes(excluded,'対象外','')+'</td>';
+        }
       }
       return Array.isArray(r[key]) ? many(r[key]) : one(r[key]);
     });
@@ -345,27 +479,33 @@ function renderProgress(el) {
   const total = Object.values(pr.specs), c = k => total.filter(s => s.impl === k).length;
   let h = '<h3 style="margin:0">V 字の各段</h3><p class="st">対応状況　緑：すべて　黄：一部　赤：未対応　灰：対象なし・最上段</p>' + renderV() +
     `<p>要件 ${total.length} 件: 実装済 <b>${c('実装済')}</b> / 一部 <b>${c('一部')}</b> / 未実装 <b>${c('未実装')}</b></p>` +
-    '<p class="st">実装状況は、要件 → 基本設計 → 詳細設計 → コードの記録から自動で集計します（下位がすべて実装済なら実装済）。検証状況は、対象の項目すべてに確認するものがあり、すべて検証済になって初めて検証済です。</p>' +
+    '<p class="st">実装状況は、要件 → 基本設計 → 詳細設計 → コードの記録から自動で集計します（下位がすべて実装済なら実装済）。検証状況は登録状態を集計します。証跡未登録の記録も含みます。現在版での検証率は診断をご覧ください。</p>' +
     '<div style="overflow:auto"><table style="min-width:1000px"><thead><tr><th>要件</th><th>基本設計</th><th>詳細設計</th><th>コード</th><th>実装</th><th>コードレビュー</th><th>単体</th><th>結合</th><th>システム</th></tr></thead><tbody>';
   let shown = 0, rowCount = 0;
   Object.entries(pr.reqs).forEach(([r, info]) => {
     rowCount += info.specs.length || 1;
-    const matchRequest = !filtering() || pass(items.get(r));
-    const visible = matchRequest ? info.specs : info.specs.filter(s => {
-      const sp = pr.specs[s];
-      return [s, ...sp.bd, ...sp.dd, ...sp.code].some(id => pass(items.get(id)));
-    });
+    const matches = D.rows.filter(row=>row.r===r && rowMatches(row));
+    const matchRequest = !filtering() || pass(items.get(r)) || (!info.specs.length && matches.length);
+    const visible = matchRequest ? info.specs : info.specs.filter(s=>matches.some(row=>row.s===s));
     if (!matchRequest && !visible.length) return;
     shown += visible.length || 1;
     const im = info.impl;
     h += `<tr class="reqrow"><td colspan="9"><a class="ref" data-id="${esc(r)}"><span class="id">${esc(r)}</span> ${esc(items.get(r).title)}</a>　` +
-         `<span class="st">要件 ${info.specs.length} 件: 実装済 ${im['実装済']} / 一部 ${im['一部']} / 未実装 ${im['未実装']}、システムテスト検証済 ${info.st['検証済']}/${info.specs.length}、受入テスト（要求に対する）: ${badge(info.at, TEST_CLASS)}</span></td></tr>`;
+         `<span class="st">要件 ${info.specs.length} 件: 実装済 ${im['実装済']} / 一部 ${im['一部']} / 未実装 ${im['未実装']}、システムテスト検証済 ${info.st['検証済']}/${info.specs.length}、受入テスト（要求に対する）: ${badge(info.at, TEST_CLASS)} ${[...new Set(matches.flatMap(row=>row.at))].map(id=>`<a class="ref" data-id="${esc(id)}">${esc(id)}</a> ${esc(checkState(id))}`).join(' ')}</span></td></tr>`;
     if (!info.specs.length) h += '<tr><td class="gap" colspan="9">要件なし</td></tr>';
     visible.forEach(s => {
       const sp = pr.specs[s], v = sp.verif;
+      const verificationCell = (key,ids) => {
+        const k = key.toUpperCase(), targets = ids.filter(id=>!report().excluded[id]?.[k]);
+        const absent = targets.filter(id=>report().gaps[id]?.includes(k));
+        const tests = [...new Set(matches.filter(row=>row.s===s).flatMap(row=>row[key]))];
+        return badge(v[key],TEST_CLASS) + (targets.length?`<div class="st">登録 ${targets.length-absent.length}/${targets.length}</div>`:'') +
+          absent.map(id=>`<button data-id="${esc(id)}" class="badge b-no">${esc(id)} 未登録</button>`).join('') +
+          tests.map(id=>`<div><a class="ref" data-id="${esc(id)}">${esc(id)}</a> ${esc(checkState(id))}</div>`).join('');
+      };
       const bds = sp.bd.length ? sp.bd.map(d => `<div>${cellOf(d)} ${badge(sp.bd_state[d], IMPL_CLASS)}</div>`).join('') : '<span class="badge b-no">なし</span>';
       h += `<tr><td><a class="ref" data-id="${esc(s)}"><span class="id">${esc(s)}</span> ${esc(items.get(s).title)}</a></td><td>${bds}</td><td>${list(sp.dd)}</td><td>${list(sp.code)}</td>` +
-           `<td>${badge(sp.impl, IMPL_CLASS)}</td><td>${badge(v.cr, TEST_CLASS)}</td><td>${badge(v.ut, TEST_CLASS)}</td><td>${badge(v.it, TEST_CLASS)}</td><td>${badge(v.st, TEST_CLASS)}</td></tr>`;
+           `<td>${badge(sp.impl, IMPL_CLASS)}</td><td>${verificationCell('cr',sp.code)}</td><td>${verificationCell('ut',sp.dd)}</td><td>${verificationCell('it',sp.bd)}</td><td>${verificationCell('st',[s])}</td></tr>`;
     });
   });
   el.innerHTML = resultCount(shown, rowCount) + h + '</tbody></table></div>';
@@ -376,16 +516,22 @@ const COLS = [['WISH', 'GOAL'], ['REQ'], ['SPEC'], ['BD'], ['DD'], ['CODE'], ['C
 const NW = 170, NH = 46, GAPY = 12, GAPX = 36, TOP = 30;
 function trunc(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 let zoom = 1, graphScale = 1;
+const route = document.getElementById('route');
+route.onchange = renderView;
 const showEmpty = document.getElementById('show-empty');
 function renderGraph(el) {
+  const hl = sel ? processSelection(sel) : null;
+  route.disabled = !sel;
+  if (!sel) route.checked=false;
+  const visible = D.items.filter(i=>!route.checked || !hl || (hl.has(i.id) && (i.status!=='取り下げ'||i.id===sel)));
   const pos = new Map();
   let maxY = 0;
-  const stages = COLS.filter(ps => showEmpty.checked || D.items.some(i => ps.includes(i.prefix)));
+  const stages = COLS.filter(ps => showEmpty.checked || visible.some(i => ps.includes(i.prefix)));
   stages.forEach((ps, c) => {
-    const list = D.items.filter(i => ps.includes(i.prefix)).sort((a, b) => ps.indexOf(a.prefix) - ps.indexOf(b.prefix) || a.id.localeCompare(b.id));
+    const list = visible.filter(i => ps.includes(i.prefix)).sort((a, b) => ps.indexOf(a.prefix) - ps.indexOf(b.prefix) || a.id.localeCompare(b.id));
     list.forEach((i, k) => { pos.set(i.id, {x: 10 + c * (NW + GAPX), y: TOP + k * (NH + GAPY)}); maxY = Math.max(maxY, TOP + (k + 1) * (NH + GAPY)); });
   });
-  const hl = sel ? processSelection(sel) : null;
+
   const auxHl = sel ? new Set(D.edges.filter(e => e.kind !== 'trace' && (e.s === sel || e.t === sel)).flatMap(e => [e.s, e.t])) : new Set();
   if (!stages.length) {
     el.innerHTML = '<p class="empty">表示する項目がありません。</p>';
@@ -410,15 +556,23 @@ function renderGraph(el) {
     const [l, r] = a.x <= b.x ? [a, b] : [b, a];
     const x1 = l.x + NW, y1 = l.y + NH / 2, x2 = r.x, y2 = r.y + NH / 2, m = (x1 + x2) / 2;
     const on = !hl || (aux || (hl.has(e.s) && hl.has(e.t)));
-    s += `<path class="edge${aux ? ' aux' : ''}${on && hl && !aux ? ' hl' : ''}${on ? '' : ' dim'}" d="M${x1},${y1} C${m},${y1} ${m},${y2} ${x2},${y2}"/>`;
+    const skipped = e.skipped||[];
+    const ancestors = skipped.length ? [...walk(e.s,parents,new Set([e.s]))] : [];
+    const omitted = skipped.filter(k=>!ancestors.some(id=>report().excluded[id]?.[k]));
+    const reason = skipped.length ? '経由なし · '+skipped.map(stageName).join('、') : e.derived?'工程順から推定':'登録済み';
+    s += `<path aria-label="${esc(reason)}" class="edge${e.derived?' derived':''}${omitted.length?' skip':''}${aux ? ' aux' : ''}${on && hl && !aux ? ' hl' : ''}${on ? '' : ' dim'}" d="M${x1},${y1} C${m},${y1} ${m},${y2} ${x2},${y2}"/>`;
   });
   D.items.forEach(i => {
     const p = pos.get(i.id);
+    if (!p) return;
+    const notes = issues(i.id), excluded = Object.keys(report().excluded[i.id]||{});
+    const warning = notes.length ? (notes[0]==='再検証必要'?' stale':' warning') : excluded.length?' excluded':'';
+    const label = notes.length ? '⚠ '+trunc(notes[0],7) : excluded.length?'対象外':i.status;
     const dim = (hl && !hl.has(i.id) && !auxHl.has(i.id)) || (filtering() && !pass(i)) || i.status === '取り下げ';
-    s += `<g class="node${sel === i.id ? ' sel' : ''}${dim ? ' dim' : ''}" data-id="${esc(i.id)}" transform="translate(${p.x},${p.y})">` +
+    s += `<g aria-label="${esc([i.id,i.title,i.status,...notes,...excluded.map(k=>stageName(k)+' 対象外')].join(' · '))}" class="node${warning}${sel === i.id ? ' sel' : ''}${dim ? ' dim' : ''}" data-id="${esc(i.id)}" transform="translate(${p.x},${p.y})">` +
          `<rect width="${NW}" height="${NH}" rx="6" style="stroke:${COL[i.prefix]}"/>` +
          `<text x="8" y="18" font-size="12" font-weight="700" fill="${COL[i.prefix]}">${esc(i.id)}</text>` +
-         `<text x="${NW - 8}" y="18" font-size="10" text-anchor="end" fill="var(--muted)">${esc(i.status)}</text>` +
+         `<text x="${NW - 8}" y="18" font-size="10" text-anchor="end" fill="var(--muted)">${esc(label)}</text>` +
          `<text x="8" y="36" font-size="12" fill="var(--fg)">${esc(trunc(i.title, 12))}</text></g>`;
   });
   el.innerHTML = s + '</svg>';
@@ -577,7 +731,7 @@ function renderDetail() {
   el.hidden = !sel;
   if (!sel) { el.innerHTML = '<p class="empty">項目を選ぶと詳細を表示します。</p>'; return; }
   const i = items.get(sel);
-  const dl = Object.entries(i.fields).filter(([k]) => !SKIP.has(k)).map(([k, v]) => `<dt>${esc(LABEL[k] || k)}</dt><dd>${esc(v)}</dd>`).join('');
+  const dl = Object.entries(i.fields).filter(([k]) => !SKIP.has(k) && k!=='audit-hash' && !k.startsWith('impact-') && !k.startsWith('exempt-')).map(([k, v]) => `<dt>${esc(LABEL[k] || k)}</dt><dd>${esc(v)}</dd>`).join('');
   const up = [...(parents.get(sel) || [])].sort(), down = [...(children.get(sel) || [])].sort();
   const aux = D.edges.filter(e => e.kind !== 'trace' && e.s === sel).map(e => [LABEL[e.kind], e.t]);
   const rev = D.edges.filter(e => e.kind === 'affects' && e.t === sel).map(e => ['この項目を対象とする変更', e.s]);
@@ -588,7 +742,8 @@ function renderDetail() {
     section('上流（この項目の根拠）', up) + section('下流（この項目から導かれる項目）', down) +
     [...new Set(aux.map(a => a[0]))].map(l => section(l, aux.filter(a => a[0] === l).map(a => a[1]))).join('') +
     section('この項目を対象とする変更', rev.map(r => r[1])) +
-    statusControl(i) + (message ? `<p class="err">保存できませんでした:<br>${esc(message).replace(/\n/g, '<br>')}</p>` : '') +
+    section('関連の参照元', D.edges.filter(e=>e.kind==='related' && e.t===sel).map(e=>e.s)) +
+    auditDetail(i) + statusControl(i) + (message ? `<p class="err">保存できませんでした:<br>${esc(message).replace(/\n/g, '<br>')}</p>` : '') +
     bodyControl(i) + `<h3>ファイル</h3><p class="st">${esc(i.path)}</p>`;
   renderDiagrams(el).catch(e => console.error(e));
 }
@@ -597,7 +752,7 @@ function renderDetail() {
 function renderView() {
   document.getElementById('columns').hidden = view !== 'matrix';
   document.getElementById('graph-tools').hidden = view !== 'graph';
-  ({matrix: renderMatrix, graph: renderGraph, progress: renderProgress}[view])(document.getElementById('view'));
+  ({matrix: renderMatrix, graph: renderGraph, progress: renderProgress, audit: renderAudit}[view])(document.getElementById('view'));
 }
 function render() { renderDetail(); renderView(); }
 function select(id) {
@@ -614,6 +769,26 @@ document.addEventListener('click', e => {
     const menu = document.getElementById(id);
     if (!menu.contains(e.target)) menu.open = false;
   }
+  const btn = e.target.closest('button');
+  if (btn?.dataset.group) { auditGroup=btn.dataset.group; auditStage=''; return renderView(); }
+  if (btn?.dataset.stage) {
+    document.getElementById('gaps').open=false;
+    auditStage=btn.dataset.stage; auditGroup='対応漏れ'; q.value=stSel.value='';
+    if (view==='audit') { renderView(); return document.getElementById('audit-results').scrollIntoView({block:'nearest'}); }
+    return document.getElementById('tab-audit').click();
+  }
+  if (btn?.dataset.route) {
+    q.value=stSel.value='';
+    route.checked=true;
+    select(btn.dataset.route);
+    return document.getElementById('tab-graph').click();
+  }
+  if (btn?.dataset.exclude) {
+    const [reason,approver]=btn.parentElement.querySelectorAll('input');
+    return record({kind:'exclude',target:btn.dataset.exclude,value:reason?.value||'',approver:approver?.value||''});
+  }
+  if (btn?.id==='verify') return record({kind:'verify',hash:report().checks[sel].hash,
+    value:document.getElementById('outcome').value,evidence:document.getElementById('evidence').value});
   if (e.target.id === 'close-detail') {
     if (editing && draft !== items.get(sel).body && !confirm('下書きを破棄して閉じますか？')) return;
     history.replaceState(null, '', location.pathname + location.search);
@@ -628,11 +803,12 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('input', e => { if (e.target.id === 'body-edit') draft = e.target.value; });
 document.addEventListener('change', e => {
+  if (e.target.dataset.impact) return record({kind:'impact',target:e.target.dataset.impact,value:e.target.value});
   if (e.target.id === 'st-edit') save({id: e.target.dataset.id, status: e.target.value});
 });
-['matrix', 'graph', 'progress'].forEach(v => document.getElementById('tab-' + v).onclick = () => {
+['matrix', 'graph', 'progress', 'audit'].forEach(v => document.getElementById('tab-' + v).onclick = () => {
   view = v;
-  ['matrix', 'graph', 'progress'].forEach(x => document.getElementById('tab-' + x).classList.toggle('on', view === x));
+  ['matrix', 'graph', 'progress', 'audit'].forEach(x => document.getElementById('tab-' + x).classList.toggle('on', view === x));
   document.getElementById('view').scrollTo(0, 0);
   render();
 });

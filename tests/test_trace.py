@@ -651,6 +651,94 @@ class TestSaveItem(Base):
         self.assertIn("GOAL-009.md", errs[0])
 
 
+class TestAudit(Base):
+    def report(self):
+        return T.viewer_data(self.root)["progress"]["audit"]
+
+    def action(self, id_, kind, **values):
+        current = next(i for i in T.viewer_data(self.root, True)["items"] if i["id"] == id_)
+        return T.save_item(self.root, id_, action={"kind": kind, "revision": current["record_revision"], **values})
+
+    def verify(self, result="合格"):
+        digest = self.report()["checks"]["ST-001"]["hash"]
+        self.assertEqual(self.action("ST-001", "verify", value=result, hash=digest, evidence="run-123"), (True, []))
+
+    def test_orphans_propagate_to_tests_and_block_withdrawal(self):
+        self.assertFalse(T.save_item(self.root, "GOAL-001", status="取り下げ")[0])
+        self.edit("goals/GOAL-001.md", "x-rm-status: 候補", "x-rm-status: 取り下げ")
+        self.assertErrorContains("REQ-001: 孤立")
+        self.assertIn("ST-001", self.report()["orphans"])
+
+    def test_one_live_parent_suffices(self):
+        self.write("goals/GOAL-002.md", item("目的", "別の目的", "候補"))
+        self.edit("requirements/REQ-001.md", "[GOAL-001]", "[GOAL-001, GOAL-002]")
+        self.assertTrue(T.save_item(self.root, "GOAL-001", status="取り下げ")[0])
+        self.assertEqual(self.report()["orphans"], [])
+
+    def test_python_rejects_rename_comment_and_call(self):
+        src = self.repo / "src/a.py"
+        src.write_text("def foo_v2(): pass  # foo\nfoo()\n")
+        self.assertErrorContains("'foo' が src/a.py に見つからない")
+        src.write_text("class A:\n    async def foo(self): pass\n")
+        self.assertEqual(self.errors(), [])
+        src.write_text("def foo(")
+        self.assertErrorContains("構文エラー")
+
+    def test_exclusion_requires_reason_and_approver_expires_on_edit(self):
+        self.assertFalse(self.action("DD-001", "exclude", target="UT", value="手動")[0])
+        self.assertFalse(self.action("DD-001", "exclude", target="ST", value="手動", approver="担当")[0])
+        self.assertTrue(self.action("DD-001", "exclude", target="UT", value="手動", approver="担当")[0])
+        self.assertIn("担当", self.report()["excluded"]["DD-001"]["UT"])
+        self.assertNotIn("DD-001", self.report()["gaps"])
+        self.assertEqual(T.progress(T.load(self.root)[0])["specs"]["SPEC-001"]["verif"]["ut"], "対象外")
+        self.assertTrue(T.save_item(self.root, "DD-001", body="新しい設計")[0])
+        self.assertIn("UT", self.report()["gaps"]["DD-001"])
+
+    def test_revoke_exclusion(self):
+        self.assertTrue(self.action("CODE-001", "exclude", target="CR", value="例外", approver="担当")[0])
+        self.assertTrue(self.action("CODE-001", "exclude", target="CR")[0])
+        self.assertNotIn("x-rm-exempt", self.read("code/CODE-001.md"))
+        self.assertIn("CR", self.report()["gaps"]["CODE-001"])
+
+    def test_impact_reaches_shared_tests_and_keeps_direct_separate(self):
+        self.write("specifications/SPEC-002.md", FILES["specifications/SPEC-001.md"])
+        self.write("system-tests/ST-002.md", FILES["system-tests/ST-001.md"].replace("SPEC-001", "SPEC-002"))
+        self.write("changes/CHG-001.md", item("変更", "変更", "承認", [
+            "x-rm-level: 要求・業務モデル", "x-rm-reason: 学習", "x-rm-affects: [SPEC-001]"]))
+        self.edit("basic-designs/BD-001.md", "[SPEC-001]", "[SPEC-001, SPEC-002]")
+        a = self.report()
+        self.assertIn("ST-002", a["shared"]["CHG-001"])
+        self.assertNotIn("SPEC-001", a["impact"]["CHG-001"])
+        self.assertIn("CODE-001", a["impact"]["CHG-001"])
+        self.assertTrue(self.action("CHG-001", "impact", target="ST-002", value="影響なし")[0])
+        self.assertEqual(self.report()["impact"]["CHG-001"]["ST-002"], "影響なし")
+        self.assertFalse(self.action("CHG-001", "impact", target="GOAL-001", value="影響あり")[0])
+
+    def test_verification_detects_source_and_design_edits(self):
+        state = lambda: self.report()["checks"]["ST-001"]["state"]
+        self.verify()
+        self.assertEqual(state(), "検証済")
+        self.assertIn("DD-001@1", self.read("system-tests/ST-001.md"))
+        (self.repo / "src/a.py").write_text("def foo(): return 2")
+        self.assertEqual(state(), "再検証必要")
+        self.assertEqual(T.progress(T.load(self.root)[0])["specs"]["SPEC-001"]["verif"]["st"], "未検証")
+        self.verify()
+        self.assertTrue(T.save_item(self.root, "DD-001", body="更新")[0])
+        self.assertEqual(state(), "再検証必要")
+        self.verify("不合格")
+        self.assertEqual(state(), "不合格")
+
+    def test_legacy_evidence_is_unknown_and_stale_action_rejected(self):
+        self.assertTrue(T.save_item(self.root, "ST-001", status="検証済")[0])
+        check = self.report()["checks"]["ST-001"]
+        self.assertEqual(check["state"], "証跡未登録")
+        for evidence in ("", "改行\nx-rm-owner:bad"):
+            self.assertFalse(self.action("ST-001", "verify", hash=check["hash"], value="合格", evidence=evidence)[0])
+        self.assertTrue(T.save_item(self.root, "SPEC-001", body="更新")[0])
+        self.assertFalse(self.action("ST-001", "verify", hash=check["hash"], value="合格", evidence="run-1")[0])
+
+
+
 class TestServer(Base):
     """DD-008 ローカルサーバ"""
 
