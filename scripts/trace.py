@@ -6,15 +6,21 @@
 
 使い方:
   python3 scripts/trace.py check  [--root DIR]   検証
+  python3 scripts/trace.py impact BASE [HEAD] [--format json] [--root DIR]  Git の変更影響を表示
+  python3 scripts/trace.py lint [json] [--root DIR]  Must のテスト漏れと曖昧語を報告
   python3 scripts/trace.py sync   [--root DIR]   本文の「関連」リンクを frontmatter から再生成
   python3 scripts/trace.py matrix [--root DIR]   トレーサビリティ表を出力
   python3 scripts/trace.py progress [--root DIR] 要件ごとの実装状況・テスト状況を出力
+  python3 scripts/trace.py export {markdown,json} [--root DIR]  検証後に標準出力へ書き出す
   python3 scripts/trace.py build  [--root DIR] [--out FILE]   読み取り専用の HTML ビューアを生成（既定: site/index.html）
   python3 scripts/trace.py serve  [--root DIR] [--port N]     編集機能つきビューアをローカルで起動（127.0.0.1 のみ）
 
 --root の既定は knowledge/（バンドルのルート）。
 """
 import argparse
+import io
+import operator
+from decimal import Decimal
 import ast
 import json
 import datetime
@@ -30,25 +36,38 @@ from pathlib import Path
 P = "x-rm-"  # 独自キーの接頭辞（OKF §5.6: x-<producer>-<name>）
 OKF_VERSION = "0.3"
 
-# 接頭辞: (ディレクトリ, OKF の type, 必須リンクのキー, 参照先の接頭辞)
-KINDS = {
-    "WISH": ("wishes", "要望記録", None, None),
-    "GOAL": ("goals", "目的", None, None),
-    "REQ": ("requirements", "要求", "derives_from", "GOAL"),
-    # --- V 字モデル。左の腕は上から下へ、右の腕は対応する左の段を指す
-    "SPEC": ("specifications", "要件", "satisfies", "REQ"),
-    "BD": ("basic-designs", "基本設計", "realizes", "SPEC"),
-    "DD": ("detailed-designs", "詳細設計", "refines", "BD"),
-    "CODE": ("code", "コード", "implements", "DD"),
-    "CR": ("code-reviews", "コードレビュー", "reviews", "CODE"),
-    "UT": ("unit-tests", "単体テスト", "verifies", "DD"),
-    "IT": ("integration-tests", "結合テスト", "verifies", "BD"),
-    "ST": ("system-tests", "システムテスト", "verifies", "SPEC"),
-    "AT": ("acceptance-tests", "受入テスト", "verifies", "REQ"),
-    "CHG": ("changes", "変更", None, None),
-}
-# V 字モデルの対応（子の種別, 親の種別）。リンクは、この前後の段どうしにだけ張れる
-V_PAIRS = [("SPEC", "REQ"), ("BD", "SPEC"), ("DD", "BD"), ("CODE", "DD"), ("CR", "CODE"), ("UT", "DD"), ("IT", "BD"), ("ST", "SPEC"), ("AT", "REQ")]
+PROJECT = Path(__file__).resolve().parent.parent
+
+
+def read_model(path):
+    model = json.loads(path.read_text(encoding="utf-8"))
+    kinds = model["kinds"]
+    if model["version"] != 1 or not kinds:
+        raise ValueError("未対応のメタモデルです")
+    for field in ("directory", "type", "template"):
+        if len({row[field] for row in kinds.values()}) != len(kinds):
+            raise ValueError(f"メタモデルの {field} が重複しています")
+    for key, row in kinds.items():
+        if (not re.fullmatch("[A-Z]+", key) or not re.fullmatch("[a-z-]+", row["directory"])
+                or not re.fullmatch(r"[a-z-]+\.md", row["template"])
+                or ("parent" in row) != ("link" in row)
+                or (row.get("verification") and not row.get("parent"))):
+            raise ValueError(f"{key}: 種別定義が不正です")
+        seen = {key}
+        parent = row.get("parent")
+        while parent is not None:
+            if parent in seen or parent not in kinds:
+                raise ValueError(f"{key}: 親の循環または未定義の親 {parent}")
+            seen.add(parent)
+            parent = kinds[parent].get("parent")
+    return model
+
+
+MODEL = read_model(PROJECT / "schemas/metamodel.json")
+TYPES = MODEL["kinds"]
+KINDS = {k: (v["directory"], v["type"], v.get("link"), v.get("parent")) for k, v in TYPES.items()}
+CHECKS = {k for k, v in TYPES.items() if v.get("verification")}
+V_PAIRS = [(k, v["parent"]) for k, v in TYPES.items() if "parent" in v and v["parent"] != "GOAL"]
 # 本文の「関連」に出すリンクの順序とラベル
 LINK_LABELS = {
     "derives_from": "上位の目的",
@@ -62,9 +81,8 @@ LINK_LABELS = {
     "related": "関連",
     "affects": "影響を受ける項目",
 }
-STATUS_ORDER = ["候補", "承認", "実装中", "検証済", "取り下げ"]
-# 候補=未整理 / 整理済=要求に整理した（要望記録）、未実装・一部・実装済=実装状況（コード）
-STATUS_ORDER_BY_KIND = {"WISH": ["候補", "整理済"], "CODE": ["未実装", "一部", "実装済", "取り下げ"]}
+STATUS_ORDER = MODEL["default_statuses"]
+STATUS_ORDER_BY_KIND = {k: v["statuses"] for k, v in TYPES.items() if "statuses" in v}
 STATUS = set(STATUS_ORDER)
 STATUS_BY_KIND = {k: set(v) for k, v in STATUS_ORDER_BY_KIND.items()}
 # x-rm-status と OKF の status の対応（OKF §5.4: draft | stable | deprecated）
@@ -74,17 +92,10 @@ OKF_STATUS = {"候補": "draft", "整理済": "stable", "承認": "stable",
 PRIORITY = {"Must", "Should", "Could"}
 CHANGE_LEVEL = {"目的・ゴール", "要求・業務モデル", "実現手段・要件"}
 CHANGE_REASON = {"環境変化", "学習", "初期定義の不備"}
-COMMON_REQUIRED = ["status", "owner", "created", "version", "rationale"]
-EXTRA_REQUIRED = {
-    "REQ": ["kind", "source", "priority"],
-    "SPEC": ["kind", "priority", "verification"],
-    "CHG": ["level", "reason"],
-    "WISH": ["held", "from"],
-    "BD": ["kind"],
-    "CODE": ["path", "symbols"],
-    "UT": ["path", "symbols"],
-}
-NO_RATIONALE = {"WISH"}
+def required_keys(prefix):
+    return MODEL["common_required"] + TYPES[prefix]["required"]
+
+
 ID_RE = re.compile(r"^([A-Z]+)-(\d{3,})$")
 LIST_KEYS = set(LINK_LABELS) | {"symbols"}  # frontmatter でリスト形式（[A, B]）にする項目
 KEY_RE = re.compile(r"[A-Za-z0-9_-]+")  # frontmatter のキーに許す文字
@@ -129,14 +140,28 @@ def get(m, key):
     return m.get(P + key)
 
 
+def misplaced(path):
+    if path.suffix.lower() != ".md" or any(part.startswith(".") for part in path.parts):
+        return False
+    if path.as_posix() in ("index.md", "log.md"):
+        return False
+    return (len(path.parts) != 2 or path.suffix != ".md"
+            or path.parent.name not in {v[0] for v in KINDS.values()})
+
+
 def load(root):
     items, errors = {}, []
+    for path in sorted(root.rglob("*")):
+        if misplaced(path.relative_to(root)) and path.is_file():
+            errors.append(f"{path}: 配置違反。記録は定義済み種別ディレクトリの直下に置いてください")
     seen = {}
     for prefix, (dirname, _, _, _) in KINDS.items():
         d = root / dirname
         if not d.is_dir():
             continue
         for p in sorted(d.glob("*.md")):
+            if p.name.startswith(".") or p.suffix != ".md":
+                continue
             if p.stem in seen:
                 errors.append(f"{p}: ID {p.stem} が重複している（{seen[p.stem]}）")
                 continue
@@ -203,7 +228,6 @@ def find_repo_root(root):
     return None
 
 
-CHECKS = {"CR", "UT", "IT", "ST", "AT"}
 DECISIONS = ("確認中", "影響あり", "影響なし")
 
 
@@ -262,9 +286,8 @@ def is_excluded(m, child):
     return bool(reason and reason.split("|")[-1].strip() == get(m, "version"))
 
 
-def audit(items):
-    links = live_links(items)
-    result = {"orphans": orphans(items, links), "gaps": {}, "excluded": {}, "impact": {}, "checks": {}}
+def coverage_gaps(items, links):
+    result = {"gaps": {}, "excluded": {}}
     for child, parent in V_PAIRS:
         for i in sorted(links):
             if items[i]["_prefix"] != parent or any(items[k]["_prefix"] == child for k in links[i]):
@@ -273,6 +296,13 @@ def audit(items):
                 result["excluded"].setdefault(i, {})[child] = exemption(items[i], child)
             else:
                 result["gaps"].setdefault(i, []).append(child)
+
+    return result
+
+
+def audit(items):
+    links = live_links(items)
+    result = {"orphans": orphans(items, links), **coverage_gaps(items, links), "impact": {}, "checks": {}}
 
     # 変更の候補に、共有設計経由の影響を区別して含める。
     for i in links:
@@ -338,19 +368,69 @@ def audit(items):
     return result
 
 
-def collect_errors(root):
+CRITERIA = {
+    "AT": {"given": "前提", "when": "操作", "then": "期待結果"},
+    "SPEC": {"metric": "測定指標", "condition": "測定条件", "unit": "単位",
+             "operator": "比較演算子", "threshold": "閾値"},
+}
+COMPARISONS = {"lt": operator.lt, "le": operator.le, "eq": operator.eq,
+               "ge": operator.ge, "gt": operator.gt}
+NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
+
+
+def criteria_errors(m):
+    for prefix, keys in CRITERIA.items():
+        if not any(P + key in m for key in keys):
+            continue
+        if m["_prefix"] != prefix:
+            yield f"{', '.join(keys)} は {prefix} 専用"
+            continue
+        for key in keys:
+            if not get(m, key):
+                yield f"構造化条件には {P}{key} が必要"
+        if prefix == "SPEC":
+            if get(m, "operator") not in COMPARISONS:
+                yield "x-rm-operator は lt/le/eq/ge/gt のいずれか"
+            if not NUMBER.fullmatch(get(m, "threshold") or ""):
+                yield "x-rm-threshold は整数または小数"
+
+
+def evaluate(root, spec, metric, condition, unit, value):
+    errors = collect_errors(root)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 2
+    m = load(root)[0].get(spec)
+    if not m or not get(m, "threshold") or get(m, "status") == "取り下げ":
+        print(f"{spec}: 判定対象の数値要件がありません", file=sys.stderr)
+        return 2
+    for key, actual in (("metric", metric), ("condition", condition), ("unit", unit)):
+        if get(m, key) != actual:
+            print(f"{spec}: {key} が要件と一致しません", file=sys.stderr)
+            return 2
+    if not NUMBER.fullmatch(value):
+        print("測定値は整数または小数で指定してください", file=sys.stderr)
+        return 2
+    op, limit = get(m, "operator"), get(m, "threshold")
+    passed = COMPARISONS[op](Decimal(value), Decimal(limit))
+    print(spec, metric, condition, value, op, limit, unit, "合格" if passed else "不合格")
+    return 0 if passed else 1
+
+
+def collect_errors(root, *, check_index=True):
     items, errors = load(root)
     repo = find_repo_root(root)
     definitions = {}
     for orphan in orphans(items, live_links(items)):
         errors.append(f"{orphan}: 孤立（有効な目的から到達できない）")
-    index = root / "index.md"
-    if not index.exists():
-        errors.append(f"{index}: バンドルのルートに index.md が必要")
-    else:
-        meta, _, _ = parse(index)
-        if not meta or meta.get("okf_version") != f'"{OKF_VERSION}"':
-            errors.append(f'{index}: frontmatter に okf_version: "{OKF_VERSION}" が必要')
+    if check_index:
+        index = root / "index.md"
+        if not index.exists():
+            errors.append(f"{index}: バンドルのルートに index.md が必要")
+        else:
+            meta, _, _ = parse(index)
+            if not meta or meta.get("okf_version") != f'"{OKF_VERSION}"':
+                errors.append(f'{index}: frontmatter に okf_version: "{OKF_VERSION}" が必要')
     for id_, m in items.items():
         p, prefix = m["_path"], m["_prefix"]
         _, typ, req_key, target = KINDS[prefix]
@@ -381,13 +461,14 @@ def collect_errors(root):
                 type_errors += 1
         if type_errors:
             continue
+        for error in criteria_errors(m):
+            err(error)
         # --- ID
         mm = ID_RE.match(id_)
         if not mm or mm.group(1) != prefix:
             err(f"ファイル名 {id_}.md は {prefix}-NNN.md の形式にする")
         # --- 独自キー
-        required = [k for k in COMMON_REQUIRED if not (k == "rationale" and prefix in NO_RATIONALE)]
-        for key in required + EXTRA_REQUIRED.get(prefix, []):
+        for key in required_keys(prefix):
             if not get(m, key):
                 err(f"必須項目 {P}{key} が空")
         st = get(m, "status")
@@ -396,6 +477,8 @@ def collect_errors(root):
             err(f"{P}status {st!r} は {sorted(allowed)} のいずれか")
         if st in OKF_STATUS and m.get("status") != OKF_STATUS[st]:
             err(f"status は {OKF_STATUS[st]!r} にする（{P}status が {st!r} のため）")
+        if P + "domain" in m and not get(m, "domain"):
+            err("x-rm-domain は空にせず、未分類ならキーを省略する")
         pri = get(m, "priority")
         if pri and pri not in PRIORITY:
             err(f"{P}priority {pri!r} は {sorted(PRIORITY)} のいずれか")
@@ -485,6 +568,82 @@ def check(root):
         print(e, file=sys.stderr)
     print(f"{len(load(root)[0])} 件を検査、エラー {len(errors)} 件")
     return 1 if errors else 0
+
+
+AMBIGUOUS = re.compile(r"(?<!不)適切[にな]|迅速[にな]|速やか[にな]|容易[にな]|簡単[にな]|高速[にな]|必要に応じて?|できるだけ|なるべく")
+LINT_TARGETS = {"REQ": ("AT", "RM001", "要求文"), "SPEC": ("ST", "RM002", "要件文")}
+
+
+def prose_lines(body, heading):
+    """標準見出しがなければ自由記述を対象にする。Markdown の例示は除く。"""
+    section = None
+    fence = None
+    lines = []
+    found = False
+    for n, line in enumerate(body.splitlines()):
+        if fence:
+            if re.fullmatch(r" {0,3}" + fence + r"\s*", line):
+                fence = None
+            continue
+        mark = re.match(r" {0,3}(```+|~~~+)", line)
+        if mark:
+            token = mark[1]
+            fence = token[0] + "{" + str(len(token)) + ",}"
+            continue
+        if line.lstrip().startswith(">") or line.startswith(("    ", "\t")):
+            continue
+        title = re.match(r"^ {0,3}#{1,2}\s+(.+)$", line)
+        if title:
+            section = title[1].strip()
+            found |= section == heading
+            continue
+        text = re.sub(r"(`+).*?\1|!?\[[^\]]*\]\([^)]*\)|https?://\S+", " ", line)
+        lines.append((section, n, text))
+    for section, n, text in lines:
+        if not found or section == heading:
+            yield n, text
+
+
+def lint_findings(items, root):
+    links = live_links(items)
+    gaps = coverage_gaps(items, links)["gaps"]
+    for i in sorted(links):
+        m = items[i]
+        if m["_prefix"] not in LINT_TARGETS:
+            continue
+        child, rule, heading = LINT_TARGETS[m["_prefix"]]
+        path = m["_path"]
+        base = {"id": i, "path": path.relative_to(root).as_posix()}
+        if get(m, "priority") == "Must" and child in gaps.get(i, []):
+            yield dict(base, severity="error", rule=rule, line=1,
+                       message=f"Must の{KINDS[m['_prefix']][1]}に有効な{KINDS[child][1]}（{child}）がありません")
+        _, head, _ = parse(path)
+        for n, line in prose_lines(m["_body"], heading):
+            words = list(dict.fromkeys(AMBIGUOUS.findall(line)))
+            if words:
+                yield dict(base, severity="warning", rule="RM003", line=head.count("\n") + n + 1,
+                           message=f"「{'、'.join(words)}」の判断基準が明確か確認してください")
+
+
+def lint(root, as_json):
+    errors = collect_errors(root)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 2
+    findings = list(lint_findings(load(root)[0], root))
+    count = sum(f["severity"] == "error" for f in findings)
+    if as_json:
+        print(json.dumps(findings, ensure_ascii=False, indent=2))
+    else:
+        for f in findings:
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                file = os.path.relpath(root / f["path"]).replace("%", "%25").replace(",", "%2C").replace(":", "%3A")
+                file = file.replace("\r", "%0D").replace("\n", "%0A")
+                print("::{severity} file={file},line={line},title={rule} {id}::{message}".format(file=file, **f))
+            else:
+                print("{path}:{line} {severity} {rule} {id} {message}".format(**f))
+        print(f"エラー {count} 件、警告 {len(findings) - count} 件")
+    return int(count > 0)
 
 
 def sync(root):
@@ -677,10 +836,12 @@ def html_csp(html):
     return csp_for(*scripts)
 
 
-def render_html(root, editable):
+def render_html(root, editable, evidence=None):
     """ビューアの HTML を作る。本文に Mermaid の図があるとき（編集モードでは常に）、描画ライブラリを同梱する。"""
     import json
     data = viewer_data(root, editable=editable)
+    if evidence:
+        data["evidence"] = evidence
     template = (Path(__file__).resolve().parent / "viewer_template.html").read_text(encoding="utf-8")
     template = template.replace("__EDITABLE__", "true" if editable else "false")
     lib = ""
@@ -705,7 +866,7 @@ def warn_if_inconsistent(root):
         print(f"警告: 検証エラーが {n} 件あります（python3 scripts/trace.py check で確認）。不整合のある記録を含んだまま出力します。", file=sys.stderr)
 
 
-def build(root, out, allow_errors=False):
+def build(root, out, allow_errors=False, evidence=None):
     """自己完結の HTML ビューア（読み取り専用）を out に書き出す。
 
     共有用の出力なので、検証（check）でエラーになる記録があるときは書き出さずに止まる。
@@ -717,7 +878,7 @@ def build(root, out, allow_errors=False):
         print(f"検証エラーが {len(errors)} 件あるため、書き出しを中止した（作業中の確認なら --allow-errors）", file=sys.stderr)
         return 1
     try:
-        html = render_html(root, False)
+        html = render_html(root, False, evidence)
     except ValueError as e:
         print(e, file=sys.stderr)
         return 1
@@ -994,12 +1155,74 @@ def matrix(root):
     return 0
 
 
-def show_progress(root):
+def evidence_source(repo):
+    """HEAD に加えて、未追跡を含む Git 管理対象候補の内容を照合する。"""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo)
+
+    commit = git("rev-parse", "--verify", "HEAD").decode().strip()
+    digest = hashlib.sha256()
+    names = git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    for name in sorted(set(names.split(b"\0")) - {b""}):
+        path = repo / os.fsdecode(name)
+        if path.is_symlink():
+            value = b"link:" + os.fsencode(os.readlink(path))
+        elif path.is_file():
+            value = b"file:" + hashlib.sha256(path.read_bytes()).digest()
+        else:
+            value = b"absent"
+        digest.update(name + b"\0" + hashlib.sha256(value).digest())
+    return {"commit": commit, "dirty": bool(git("status", "--porcelain", "--untracked-files=normal")),
+            "tree": digest.hexdigest()}
+
+
+def evidence_digest(run):
+    payload = {k: v for k, v in run.items() if k != "digest"}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def read_evidence(path, root):
+    try:
+        run = json.loads(path.read_text(encoding="utf-8"))
+        if (run["version"] != 1 or run["complete"] is not True or run["digest"] != evidence_digest(run)
+                or not run["tests"] or run["suite"] not in ("合格", "不合格", "未完了")):
+            raise ValueError("証跡が未完了、破損、または未対応の形式です")
+        source = run["source"]
+        current = source == evidence_source(PROJECT)
+        checks = audit(load(root)[0])["checks"]
+        rows = {}
+        for key, check in checks.items():
+            if not key.startswith(("UT-", "IT-")):
+                continue
+            row = run["records"].get(key)
+            state = "未実施"
+            if row:
+                state = row["result"]
+                if state not in ("合格", "未実施", "不合格") or (state == "合格" and not row["tests"]):
+                    raise ValueError("証跡の判定が不正です")
+                if state != "未実施" and (not current or row["hash"] != check["hash"]):
+                    state = "再検証必要"
+            rows[key] = {"state": state, "count": len(row["tests"]) if row else 0,
+                         "previous": row["result"] if row else "未実施"}
+        return {"commit": source["commit"], "dirty": source["dirty"], "finished": run["finished"],
+                "suite": run["suite"] if current else "再検証必要", "records": rows}
+    except (OSError, TypeError, AttributeError, KeyError, ValueError, subprocess.CalledProcessError) as exc:
+        raise ValueError(f"自動検証証跡を読み込めません: {exc}") from exc
+
+
+def show_progress(root, evidence=None):
     items, errors = load(root)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
     pr = progress(items)
+    if evidence:
+        dirty = " + 未コミット変更" if evidence["dirty"] else ""
+        print(f"## 自動検証 {evidence['suite']} · {evidence['commit'][:12]}{dirty} · {evidence['finished']}")
+        print("\n| ID | 現在の判定 | 実行時の結果 | 対応テスト数 |\n|---|---|---|---:|")
+        for key, row in evidence["records"].items():
+            print(f"| {key} | {row['state']} | {row['previous']} | {row['count']} |")
+        print("\n## 管理記録の状態（自動判定とは別に集計）\n")
     print("| 要求 | 要件 | 基本設計 | 実装 | レビュー | 単体 | 結合 | システム | 受入（要求） |")
     print("|------|------|----------|------|----------|------|------|----------|------|")
     for r, info in pr["reqs"].items():
@@ -1020,9 +1243,206 @@ def show_progress(root):
     return 0
 
 
+def review_markdown(data):
+    """目的、要求、要件と確認方法を ID ごとに一度だけ掲載する。"""
+    adjacent = {}
+    for edge in data["edges"]:
+        if edge["kind"] == "trace":
+            adjacent.setdefault(edge["s"], []).append(edge["t"])
+    lines = ["# 要求・要件レビュー資料", "", "自動生成。修正は各 ID の元記録に反映してください。"]
+    for prefix in ("GOAL", "REQ", "SPEC", "AT", "ST"):
+        records = [m for m in data["items"] if m["prefix"] == prefix]
+        if not records:
+            continue
+        lines.extend(["", "## " + KINDS[prefix][1]])
+        for m in records:
+            fields = m["fields"]
+            lines.extend(["", f"### {m['id']} {m['title']}", "", f"- 状態　{m['status']}"])
+            for key, label in (("priority", "優先度"), ("rationale", "根拠"), ("verification", "検証方法")):
+                if fields.get(key):
+                    lines.append(f"- {label}　{fields[key]}")
+            for key, label in CRITERIA.get(prefix, {}).items():
+                if fields.get(key):
+                    lines.append(f"- {label}　{fields[key]}")
+            for key in ("sources", KINDS[prefix][2]):
+                if key and fields.get(key):
+                    lines.append(f"- {LINK_LABELS[key]}　" + "、".join(fields[key]))
+            for child in {"REQ": ("SPEC", "AT"), "SPEC": ("ST",)}.get(prefix, ()):
+                ids = [x for x in adjacent.get(m["id"], []) if x.startswith(child + "-")]
+                lines.append(f"- {KINDS[child][1]}　" + ("、".join(ids) or "記録なし"))
+            lines.append("")
+            fenced = False
+            for line in m["body"].strip().splitlines():
+                if line.startswith(("```", "~~~")):
+                    fenced = not fenced
+                if not fenced:
+                    line = re.sub(r"^#{1,3} ", "#### ", line)
+                lines.append(line)
+    return "\n".join(lines)
+
+
+def export_bundle(root, fmt):
+    errors = collect_errors(root)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+    data = viewer_data(root)
+    if fmt == "json":
+        payload = {"schema_version": 1, "items": data["items"], "edges": data["edges"]}
+        print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+    else:
+        print(review_markdown(data))
+    return 0
+
+
+def git_snapshot(repo, root, revision):
+    """作業ツリーを変更せず、コミットにある記録と参照先の blob を取得する。"""
+    def git(*args, data=None):
+        return subprocess.run(["git", *args], cwd=repo, input=data, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, check=True).stdout
+
+    commit = git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").decode().strip()
+    blobs = {}
+    for entry in git("ls-tree", "-rz", commit).split(b"\0"):
+        if entry:
+            info, name = entry.split(b"\t", 1)
+            mode, kind, oid = info.split()
+            if kind == b"blob":
+                blobs[os.fsdecode(name)] = (mode, oid)
+    if (root / "index.md").as_posix() not in blobs:
+        raise ValueError(f"{revision}: {root}/index.md がありません")
+    folders = {root / v[0]: k for k, v in KINDS.items()}
+    paths = []
+    for name in blobs:
+        path = Path(name)
+        if root not in path.parents or path.suffix.lower() != ".md":
+            continue
+        if misplaced(path.relative_to(root)):
+            raise ValueError(f"{revision}: 配置違反 {path}")
+        if path.parent in folders and not path.name.startswith("."):
+            paths.append(path)
+    batch = b"".join(blobs[p.as_posix()][1] + b"\n" for p in paths)
+    stream = io.BytesIO(git("cat-file", "--batch", data=batch))
+    items = {}
+    for path in paths:
+        _, _, size = stream.readline().split()
+        raw = stream.read(int(size))
+        stream.read(1)
+        m, _, body = parse_text(raw.decode("utf-8"))
+        prefix = folders[path.parent]
+        if (not m or path.stem in items or not ID_RE.fullmatch(path.stem)
+                or not path.stem.startswith(prefix + "-") or m.get("type") != KINDS[prefix][1]):
+            raise ValueError(f"{revision}: 記録の形式または ID が不正です {path}")
+        m.update(_prefix=prefix, _body=split_body(body)[0])
+        items[path.stem] = m
+    return commit, items, blobs
+
+
+def impact_links(items):
+    links = live_links(items)
+    for i in links:
+        m = items[i]
+        if m["_prefix"] == "REQ":
+            for ref in link_values(m, "sources"):
+                source = ref.partition("#")[0]
+                if source in links:
+                    links[source].add(i)
+        elif m["_prefix"] == "CHG":
+            links[i].update(set(link_values(m, "affects")) & links.keys())
+    return links
+
+
+def affected_ids(items, links, seeds):
+    # 上流をたどった後に別の機能へ降りない。上流の直接の検証工程だけを加える。
+    reverse = {}
+    for parent, children in links.items():
+        for child in children:
+            reverse.setdefault(child, set()).add(parent)
+    active = seeds & links.keys()
+    # 変更記録が設計やコードを指す場合も、その対象から要求へ逆引きする。
+    targets = {j for i in active if items[i]["_prefix"] == "CHG" for j in links[i]}
+    upstream = closure(active | targets, reverse)
+    affected = upstream | closure(active, links)
+    affected.update(c for i in upstream for c in links[i] if items[c]["_prefix"] in CHECKS)
+    return affected
+
+
+def compare_snapshots(before, after):
+    base, old, old_files = before
+    head, new, new_files = after
+    added, removed = new.keys() - old.keys(), old.keys() - new.keys()
+    modified = {i for i in old.keys() & new.keys() if old[i] != new[i]}
+    referenced = set()
+    for items in (old, new):
+        for i, m in items.items():
+            path = get(m, "path")
+            if m["_prefix"] in ("CODE", "UT", "IT") and isinstance(path, str) and path:
+                key = os.path.normpath(path)
+                if old_files.get(key) != new_files.get(key):
+                    referenced.add(i)
+    seeds = added | removed | modified | referenced
+    first, last = impact_links(old), impact_links(new)
+    affected = affected_ids(old, first, seeds) | affected_ids(new, last, seeds)
+    def edges(graph):
+        return {(i, j) for i, children in graph.items() for j in children}
+    return {
+        "base": base, "head": head, "added": sorted(added), "removed": sorted(removed),
+        "modified": sorted(modified), "referenced": sorted(referenced),
+        "removed_links": sorted(edges(first) - edges(last)),
+        "requirements": sorted(i for i in affected if i.startswith("REQ-")),
+        "recheck": sorted(i for i in affected & last.keys() if new[i]["_prefix"] in CHECKS),
+    }
+
+
+def impact(root, base, head, fmt):
+    repo = find_repo_root(root)
+    if not repo:
+        print("Git リポジトリが見つかりません", file=sys.stderr)
+        return 2
+    folder = root.resolve().relative_to(repo)
+    try:
+        report = compare_snapshots(git_snapshot(repo, folder, base), git_snapshot(repo, folder, head))
+    except subprocess.CalledProcessError as exc:
+        print("Git の版を取得できません。履歴と指定した版を確認してください。", exc.stderr.decode(errors="replace"), file=sys.stderr)
+        return 2
+    except (ValueError, OSError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    if fmt == "json":
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"## 変更影響  {report['base'][:12]} → {report['head'][:12]}\n")
+        print("| 区分 | 件数 | 対象 ID |\n|---|---:|---|")
+        for key, label in (("added", "追加"), ("removed", "削除"), ("modified", "変更"),
+                           ("referenced", "参照ファイル変更"), ("removed_links", "消えた関係"),
+                           ("requirements", "影響を受ける要求（旧版含む）"), ("recheck", "再検証候補")):
+            values = report[key]
+            if key == "removed_links":
+                values = [f"{a} → {b}" for a, b in values]
+            suffix = " …（全件は JSON）" if len(values) > 100 else ""
+            print(f"| {label} | {len(values)} | {', '.join(values[:100]) or '—'}{suffix} |")
+    return 0
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=["check", "sync", "matrix", "progress", "build", "serve"])
+    if sys.argv[1:2] == ["impact"]:
+        parser = argparse.ArgumentParser(prog="trace.py impact", description="2コミットの変更影響を表示する")
+        parser.add_argument("base")
+        parser.add_argument("head", nargs="?", default="HEAD")
+        parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent / "knowledge")
+        parser.add_argument("--format", dest="fmt", choices=("markdown", "json"), default="markdown")
+        sys.exit(impact(**vars(parser.parse_args(sys.argv[2:]))))
+    if sys.argv[1:2] == ["evaluate"]:
+        parser = argparse.ArgumentParser(prog="trace.py evaluate", description="数値要件を判定（記録は変更しない）")
+        parser.add_argument("spec")
+        parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent / "knowledge")
+        for key in ("metric", "condition", "unit", "value"):
+            parser.add_argument("--" + key, required=True)
+        sys.exit(evaluate(**vars(parser.parse_args(sys.argv[2:]))))
+    ap = argparse.ArgumentParser(epilog="変更影響は trace.py impact --help、数値判定は trace.py evaluate --help", description=__doc__.splitlines()[0])
+    ap.add_argument("command", choices=["check", "sync", "matrix", "progress", "build", "serve", "export", "lint"])
+    ap.add_argument("format", nargs="?", choices=["markdown", "json"])
+    ap.add_argument("--evidence", type=Path, help="progress/build に表示する自動検証証跡")
     ap.add_argument("--port", type=int, default=8765, help="serve のポート")
     ap.add_argument("--allow-errors", action="store_true", help="build: 検証エラーがあっても、警告だけで書き出す（作業中の確認用）")
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent / "knowledge"))
@@ -1030,11 +1450,31 @@ def main():
                     help="build の出力先")
     a = ap.parse_args()
     root = Path(a.root)
+    evidence = None
+    if a.evidence:
+        if a.command not in ("progress", "build") or root.resolve() != PROJECT / "knowledge":
+            ap.error("--evidence は本プロジェクトの progress/build で使用してください")
+        try:
+            evidence = read_evidence(a.evidence, root)
+        except ValueError as exc:
+            ap.error(str(exc))
+    if a.command == "lint":
+        if a.format == "markdown":
+            ap.error("lint の出力形式は json のみ指定できます")
+        sys.exit(lint(root, a.format == "json"))
+    if a.command == "export":
+        if not a.format:
+            ap.error("export には markdown または json を指定してください")
+        sys.exit(export_bundle(root, a.format))
+    if a.format:
+        ap.error("形式の指定は export と lint のみです")
     if a.command == "build":
-        sys.exit(build(root, Path(a.out), a.allow_errors))
+        sys.exit(build(root, Path(a.out), a.allow_errors, evidence))
+    if a.command == "progress":
+        sys.exit(show_progress(root, evidence))
     if a.command == "serve":
         sys.exit(serve(root, a.port))
-    sys.exit({"check": check, "sync": sync, "matrix": matrix, "progress": show_progress}[a.command](root))
+    sys.exit({"check": check, "sync": sync, "matrix": matrix}[a.command](root))
 
 
 if __name__ == "__main__":

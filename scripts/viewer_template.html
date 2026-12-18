@@ -152,7 +152,7 @@ button { cursor: pointer; }
 <header>
   <h1>要求管理ビューア</h1>
   <div class="tabs"><button id="tab-matrix" class="on">トレース表</button><button id="tab-graph">グラフ</button><button id="tab-progress">実装状況</button><button id="tab-audit">診断</button></div>
-  <input id="q" type="search" placeholder="ID・タイトル・本文を検索">
+  <input id="q" type="search" placeholder="ID・タイトル・業務領域・本文を検索">
   <select id="st"><option value="">状態: すべて</option></select>
   <div class="toolbar">
     <div id="summary"></div>
@@ -168,8 +168,6 @@ button { cursor: pointer; }
 </header>
 <main>
   <section id="view">
-    <p>サンプルを見るには、リポジトリのルートで次のコマンドを実行し、生成された <code>site/feedback-tool.html</code> を開いてください。</p>
-    <pre>python3 scripts/trace.py build --root examples/feedback-tool --out site/feedback-tool.html</pre>
   </section>
   <aside id="detail"><p class="empty">項目を選ぶと詳細を表示します。</p></aside>
 </main>
@@ -181,7 +179,9 @@ let items = new Map(D.items.map(i => [i.id, i]));
 const COL = {WISH: 'var(--WISH)', GOAL: 'var(--GOAL)', REQ: 'var(--REQ)', SPEC: 'var(--SPEC)', BD: 'var(--BD)', DD: 'var(--DD)', CODE: 'var(--CODE)', CR: 'var(--CR)', UT: 'var(--UT)', IT: 'var(--IT)', ST: 'var(--ST)', AT: 'var(--AT)', CHG: 'var(--CHG)'};
 const LABEL = {'audit-versions':'検証時の版','audit-result':'前回の判定','audit-time':'記録日時','audit-commit':'記録時のHEAD','audit-evidence':'証跡',derives_from: '上位の目的', satisfies: '実現する要求', verifies: '検証する対象', realizes: '実現する要件', refines: '具体化する基本設計', reviews: 'レビューするコード', implements: '実装する詳細設計', path: 'ファイル', symbols: 'シンボル', sources: '要望の出典',
                related: '関連', affects: '影響を受ける項目', status: '状態', owner: '担当', created: '作成日', version: '版',
-               kind: '種別', source: '発生源', priority: '優先度', verification: '検証方法', rationale: '根拠',
+               given: '前提', when: '操作', then: '期待結果', metric: '測定指標', condition: '測定条件',
+               unit: '単位', operator: '比較演算子', threshold: '閾値',
+               domain: '業務領域', kind: '種別', source: '発生源', priority: '優先度', verification: '検証方法', rationale: '根拠',
                held: '開催日', from: '発言者', level: '変更レベル', reason: '変更理由'};
 const SKIP = new Set(['derives_from', 'satisfies', 'verifies', 'realizes', 'refines', 'implements', 'reviews', 'sources', 'related', 'affects']);
 const LV = [['bd', '基本設計'], ['dd', '詳細設計'], ['code', 'コード'], ['cr', 'コードレビュー'], ['ut', '単体テスト'], ['it', '結合テスト'], ['st', 'システムテスト'], ['at', '受入テスト']];
@@ -208,7 +208,7 @@ function pass(i, ref = '') {
     if (ref) return ref.toLowerCase() === t;
     return i.prefix === 'WISH' && i.id.toLowerCase() === t.split('#')[0];
   }
-  return !t || (i.id + ' ' + i.title + ' ' + i.body).toLowerCase().includes(t);
+  return !t || (i.id + ' ' + i.title + ' ' + (i.fields.domain || '') + ' ' + i.body).toLowerCase().includes(t);
 }
 const filtering = () => q.value.trim() || stSel.value;
 
@@ -361,6 +361,8 @@ function auditDetail(i) {
   const a = report(), id = i.id, check = a.checks[id], choices = a.impact[id];
   const editable = EDITABLE && !editing && !saving;
   let h = issues(id).map(n=>`<span class="badge b-no">${esc(n)}</span>`).join(' ');
+  const proof = D.evidence?.records[id];
+  if (proof) h += `<h3>自動検証 · ${esc(proof.state)}</h3><p>実行時 ${esc(proof.previous)} · 対応 ${esc(proof.count)} 件</p><p class="st">${esc(D.evidence.finished)} · ${esc(D.evidence.commit.slice(0,12))}${D.evidence.dirty?' + 未コミット変更':''}</p>`;
   if (check) h+=`<p>現在の検証判定 · ${esc(check.state)}</p>`;
   for (const k of a.gaps[id]||[]) {
     const prev = i.fields['exempt-'+k.toLowerCase()];
@@ -481,6 +483,15 @@ function renderProgress(el) {
     `<p>要件 ${total.length} 件: 実装済 <b>${c('実装済')}</b> / 一部 <b>${c('一部')}</b> / 未実装 <b>${c('未実装')}</b></p>` +
     '<p class="st">実装状況は、要件 → 基本設計 → 詳細設計 → コードの記録から自動で集計します（下位がすべて実装済なら実装済）。検証状況は登録状態を集計します。証跡未登録の記録も含みます。現在版での検証率は診断をご覧ください。</p>' +
     '<div style="overflow:auto"><table style="min-width:1000px"><thead><tr><th>要件</th><th>基本設計</th><th>詳細設計</th><th>コード</th><th>実装</th><th>コードレビュー</th><th>単体</th><th>結合</th><th>システム</th></tr></thead><tbody>';
+  if (D.evidence) {
+    const e = D.evidence;
+    const rows = Object.entries(e.records).map(([id, r]) =>
+      `<tr><td>${refLink(id)}</td><td>${badge(r.state, {'合格':'b-ok','不合格':'b-no','再検証必要':'b-part'})}</td><td>${esc(r.previous)}</td><td>${esc(r.count)}</td></tr>`).join('');
+    h = `<h3>自動検証 · 全体 ${esc(e.suite)}</h3>
+      <p class="st">${esc(e.finished)} · ${esc(e.commit.slice(0,12))}${e.dirty?' + 未コミット変更':''} · ビルド時点の判定。手動の検証・受入承認は別に管理します。</p>
+      <details><summary>単体・結合テストの証跡（${Object.keys(e.records).length} 件）</summary>
+      <table><thead><tr><th>記録</th><th>現在の判定</th><th>実行時</th><th>対応テスト数</th></tr></thead><tbody>${rows}</tbody></table></details>` + h;
+  }
   let shown = 0, rowCount = 0;
   Object.entries(pr.reqs).forEach(([r, info]) => {
     rowCount += info.specs.length || 1;

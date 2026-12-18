@@ -9,6 +9,10 @@ x-rm-created: YYYY-MM-DD
 x-rm-version: 1
 x-rm-verifies: [REQ-000]
 x-rm-related: []
+# 任意。使う場合は以下をすべて記入する
+# x-rm-given:
+# x-rm-when:
+# x-rm-then:
 ---
 
 ## 確認内容

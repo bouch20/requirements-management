@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "common_required": [
+    "status",
+    "owner",
+    "created",
+    "version"
+  ],
+  "kinds": {
+    "WISH": {
+      "directory": "wishes",
+      "type": "要望記録",
+      "template": "wish.md",
+      "required": [
+        "held",
+        "from"
+      ],
+      "statuses": [
+        "候補",
+        "整理済"
+      ]
+    },
+    "GOAL": {
+      "directory": "goals",
+      "type": "目的",
+      "template": "goal.md",
+      "required": [
+        "rationale"
+      ]
+    },
+    "REQ": {
+      "directory": "requirements",
+      "type": "要求",
+      "template": "requirement.md",
+      "required": [
+        "rationale",
+        "kind",
+        "source",
+        "priority"
+      ],
+      "link": "derives_from",
+      "parent": "GOAL"
+    },
+    "SPEC": {
+      "directory": "specifications",
+      "type": "要件",
+      "template": "specification.md",
+      "required": [
+        "rationale",
+        "kind",
+        "priority",
+        "verification"
+      ],
+      "link": "satisfies",
+      "parent": "REQ"
+    },
+    "BD": {
+      "directory": "basic-designs",
+      "type": "基本設計",
+      "template": "basic-design.md",
+      "required": [
+        "rationale",
+        "kind"
+      ],
+      "link": "realizes",
+      "parent": "SPEC"
+    },
+    "DD": {
+      "directory": "detailed-designs",
+      "type": "詳細設計",
+      "template": "detailed-design.md",
+      "required": [
+        "rationale"
+      ],
+      "link": "refines",
+      "parent": "BD"
+    },
+    "CODE": {
+      "directory": "code",
+      "type": "コード",
+      "template": "code.md",
+      "required": [
+        "rationale",
+        "path",
+        "symbols"
+      ],
+      "link": "implements",
+      "parent": "DD",
+      "statuses": [
+        "未実装",
+        "一部",
+        "実装済",
+        "取り下げ"
+      ]
+    },
+    "CR": {
+      "directory": "code-reviews",
+      "type": "コードレビュー",
+      "template": "code-review.md",
+      "required": [
+        "rationale"
+      ],
+      "link": "reviews",
+      "parent": "CODE",
+      "verification": true
+    },
+    "UT": {
+      "directory": "unit-tests",
+      "type": "単体テスト",
+      "template": "unit-test.md",
+      "required": [
+        "rationale",
+        "path",
+        "symbols"
+      ],
+      "link": "verifies",
+      "parent": "DD",
+      "verification": true
+    },
+    "IT": {
+      "directory": "integration-tests",
+      "type": "結合テスト",
+      "template": "integration-test.md",
+      "required": [
+        "rationale"
+      ],
+      "link": "verifies",
+      "parent": "BD",
+      "verification": true
+    },
+    "ST": {
+      "directory": "system-tests",
+      "type": "システムテスト",
+      "template": "system-test.md",
+      "required": [
+        "rationale"
+      ],
+      "link": "verifies",
+      "parent": "SPEC",
+      "verification": true
+    },
+    "AT": {
+      "directory": "acceptance-tests",
+      "type": "受入テスト",
+      "template": "acceptance-test.md",
+      "required": [
+        "rationale"
+      ],
+      "link": "verifies",
+      "parent": "REQ",
+      "verification": true
+    },
+    "CHG": {
+      "directory": "changes",
+      "type": "変更",
+      "template": "change.md",
+      "required": [
+        "rationale",
+        "level",
+        "reason"
+      ]
+    }
+  },
+  "default_statuses": [
+    "候補",
+    "承認",
+    "実装中",
+    "検証済",
+    "取り下げ"
+  ]
+}

@@ -31,7 +31,7 @@ def copy_repo(dst):
     """実際のリポジトリの必要な部分（コード・文書・テスト・knowledge・同梱ライブラリ）を、.git 付きの一時ディレクトリに複製する。"""
     dst = Path(dst)
     (dst / ".git").mkdir()
-    for name in ("scripts", "docs", "tests", "knowledge", "vendor"):
+    for name in ("scripts", "docs", "tests", "knowledge", "vendor", "schemas", "templates"):
         shutil.copytree(REPO / name, dst / name, ignore=shutil.ignore_patterns("__pycache__"))
     return dst
 
@@ -320,6 +320,58 @@ class TestIT004Git(ServerBase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
+    def test_impact_uses_both_commits_and_ignores_worktree(self):
+        self.git("init", "-q")
+        self.git("add", "knowledge", "scripts")
+        self.git("commit", "-qm", "before")
+        spec = "specifications/SPEC-001.md"
+        self.write(spec, self.read(spec).replace("[REQ-001]", "[REQ-002]"))
+        self.git("mv", "knowledge/system-tests/ST-001.md", "knowledge/system-tests/ST-999.md")
+        self.assertEqual(self.run_cli("sync").returncode, 0)
+        self.git("commit", "-qam", "after")
+        self.write(spec, "uncommitted")
+        result = self.run_cli("impact", "HEAD~1", "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["added"], ["ST-999"])
+        self.assertEqual(report["removed"], ["ST-001"])
+        self.assertEqual(report["modified"], ["SPEC-001"])
+        self.assertIn(["REQ-001", "SPEC-001"], report["removed_links"])
+        self.assertEqual(report["requirements"], ["REQ-001", "REQ-002"])
+        self.assertTrue({"AT-001", "AT-002", "ST-999"} <= set(report["recheck"]))
+        self.assertTrue({"ST-001", "ST-002"}.isdisjoint(report["recheck"]))
+        self.assertEqual(self.read(spec), "uncommitted")
+        self.assertEqual(result.stdout, self.run_cli("impact", "HEAD~1", "HEAD", "--format", "json").stdout)
+
+    def test_impact_deleted_test_traces_old_requirement(self):
+        self.git("init", "-q")
+        self.git("add", "knowledge")
+        self.git("commit", "-qm", "before")
+        (self.root / "system-tests/ST-001.md").unlink()
+        self.git("commit", "-qam", "delete")
+        report = json.loads(self.run_cli("impact", "HEAD~1", "--format", "json").stdout)
+        self.assertEqual(report["requirements"], ["REQ-001"])
+        self.assertEqual(report["removed_links"], [["SPEC-001", "ST-001"]])
+        self.assertNotIn("ST-001", report["recheck"])
+        self.assertIn("AT-001", report["recheck"])
+
+    def test_impact_source_change_and_empty_diff(self):
+        self.git("init", "-q")
+        self.git("add", "knowledge", "scripts")
+        self.git("commit", "-qm", "before")
+        empty = json.loads(self.run_cli("impact", "HEAD", "--format", "json").stdout)
+        self.assertFalse(any(v for k, v in empty.items() if k not in ("base", "head")))
+        self.assertEqual(self.run_cli("impact", "no-such-commit").returncode, 2)
+        with (self.repo / "scripts/trace.py").open("a") as handle:
+            handle.write("\n# change\n")
+        self.git("commit", "-qam", "code")
+        report = json.loads(self.run_cli("impact", "HEAD~1", "--format", "json").stdout)
+        self.assertIn("CODE-001", report["referenced"])
+        self.assertIn("REQ-001", report["requirements"])
+        self.assertIn("CR-001", report["recheck"])
+        self.assertIn("UT-001", report["recheck"])
+        self.assertEqual(report["modified"], [])
+
     def test_saved_change_is_a_single_file_diff_that_shows_version_and_status(self):
         self.git("init", "-q")
         self.git("add", "-A")
@@ -427,6 +479,223 @@ class TestIT007VModel(Base):
         for label, d in names.items():
             expected = len(list((self.root / d).glob("*.md")))
             self.assertRegex(line, rf"(^|[ /]){label} {expected}( |$)", f"{label}: 件数がファイル数 {expected} と一致しない: {line}")
+
+
+@unittest.skipUnless(GIT, "git が使えない")
+class TestEvidence(Base):
+    def setUp(self):
+        super().setUp()
+        # この一時リポジトリの小さなテストだけを実行する。自身の再帰実行を防ぐ。
+        self.root.rename(self.repo / "original")
+        (self.repo / "tests").rename(self.repo / "original-tests")
+        (self.repo / "tests").mkdir()
+        shutil.copy(REPO / ".gitignore", self.repo)
+        self.write("index.md", '---\nokf_version: "0.3"\n---\n')
+        for path, typ, extra in [
+            ("goals/GOAL-001", "目的", []),
+            ("requirements/REQ-001", "要求", ["kind: 業務", "source: 会議", "priority: Must", "derives_from: [GOAL-001]"]),
+            ("specifications/SPEC-001", "要件", ["kind: 業務", "verification: テスト", "priority: Must", "satisfies: [REQ-001]"]),
+            ("basic-designs/BD-001", "基本設計", ["kind: システム", "realizes: [SPEC-001]"]),
+            ("detailed-designs/DD-001", "詳細設計", ["refines: [BD-001]"]),
+            ("unit-tests/UT-001", "単体テスト", ["verifies: [DD-001]", "path: tests/test_a.py", "symbols: [Example]"]),
+            ("integration-tests/IT-001", "結合テスト", ["verifies: [BD-001]"]),
+        ]:
+            self.write(path + ".md", item(typ, typ, "候補", ["x-rm-" + k for k in extra]))
+        self.run_cli("sync")
+        self.testfile = self.repo / "tests/test_a.py"
+        self.code = "import unittest\nclass Example(unittest.TestCase):\n    def test_one(self):\n        "
+        self.testfile.write_text(self.code + "pass\n")
+        self.output = self.repo / "artifacts/evidence.json"
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "fixture")
+
+    def git(self, *args):
+        return subprocess.check_output([GIT, "-c", "user.name=tester", "-c", "user.email=t@example.org", *args],
+                                       cwd=self.repo, text=True)
+
+    def verify(self, code):
+        r = subprocess.run([sys.executable, "-B", "scripts/verify.py"], cwd=self.repo, capture_output=True,
+                           text=True, timeout=30)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return json.loads(self.output.read_text())
+
+    def test_evidence_and_staleness(self):
+        proof = self.verify(0)
+        self.assertEqual(proof["source"]["commit"], self.git("rev-parse", "HEAD").strip())
+        self.assertFalse(proof["source"]["dirty"])
+        self.assertEqual(proof["records"]["UT-001"]["result"], "合格")
+        self.assertEqual(proof["records"]["IT-001"]["result"], "未実施")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        result = self.run_cli("build", "--evidence", str(self.output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = self.embedded_data((self.repo / "site/index.html").read_text())
+        self.assertEqual(data["evidence"]["records"]["UT-001"]["state"], "合格")
+        (self.repo / "untracked.py").write_text("x = 1")
+        self.assertIn("UT-001 | 再検証必要", self.run_cli("progress", "--evidence", str(self.output)).stdout)
+        self.assertTrue(self.verify(0)["source"]["dirty"])
+        self.git("commit", "--allow-empty", "-qm", "new HEAD")
+        self.assertIn("UT-001 | 再検証必要", self.run_cli("progress", "--evidence", str(self.output)).stdout)
+        self.output.write_text("{")
+        self.assertEqual(self.run_cli("progress", "--evidence", str(self.output)).returncode, 2)
+
+    def test_partial_failure_skip_and_class_name_collision(self):
+        (self.repo / "tests/test_b.py").write_text(self.code + "pass\n")
+        for statement, expected in [("with self.subTest(x=1): self.fail()", "不合格"),
+                                    ("self.skipTest('skip')", "未実施")]:
+            self.testfile.write_text(self.code + statement + "\n")
+            proof = self.verify(1)
+            self.assertEqual(proof["records"]["UT-001"]["result"], expected)
+        self.testfile.write_text("class Example: pass\n")
+        self.assertEqual(self.verify(1)["records"]["UT-001"]["result"], "未実施")
+        (self.repo / "tests/test_b.py").write_text("")
+        self.assertFalse(self.verify(2)["complete"])
+
+
+class TestCatalog(Base):
+    def catalog(self, *args):
+        return subprocess.run([sys.executable, "-I", "scripts/catalog.py", *args],
+                              cwd=self.repo, capture_output=True, text=True, timeout=30)
+
+    def test_layout_is_checked_before_export(self):
+        for path in ("requiremnts/REQ-999.md", "requirements/sub/REQ-999.md", "REQ-999.md"):
+            self.write(path, self.read("requirements/REQ-001.md"))
+        for cmd in (["check"], ["lint"], ["export", "json"]):
+            result = self.run_cli(*cmd)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stderr.count("配置違反"), 3)
+        self.assertFalse(result.stdout)
+
+    def test_reserved_and_hidden_paths(self):
+        for path in ("log.md", ".notes/x.md", "goals/.draft.md"):
+            self.write(path, "ignored")
+        result = self.run_cli("check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_catalog_regeneration_domain_and_template(self):
+        req = "requirements/REQ-001.md"
+        self.write(req, self.read(req).replace("type: 要求", "type: 要求\nx-rm-domain: 受付"))
+        initial = self.read("index.md")
+        self.assertEqual(self.catalog("--check").returncode, 1)
+        self.assertEqual(initial, self.read("index.md"))
+        result = self.catalog()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("受付", self.read("index.md"))
+        self.assertEqual(self.catalog("--check").returncode, 0)
+        self.assertEqual(self.catalog().stdout, "")
+        data = json.loads(self.run_cli("export", "json").stdout)
+        self.assertEqual(next(m for m in data["items"] if m["id"] == "REQ-001")["fields"]["domain"], "受付")
+        template = self.repo / "templates/unit-test.md"
+        template.write_text(template.read_text().replace("x-rm-path:", "x-rm-wrong:"))
+        bad = self.catalog("--check")
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("x-rm-path", bad.stderr)
+
+    def test_model_rejects_cycle(self):
+        path = self.repo / "schemas/metamodel.json"
+        model = json.loads(path.read_text())
+        model["kinds"]["REQ"]["parent"] = "SPEC"
+        path.write_text(json.dumps(model))
+        result = self.run_cli("check")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("循環", result.stderr)
+
+
+class TestLint(Base):
+    req = "requirements/REQ-001.md"
+    at = "acceptance-tests/AT-001.md"
+
+    def findings(self, code):
+        result = self.run_cli("lint", "json")
+        self.assertEqual(result.returncode, code, result.stderr + result.stdout)
+        return json.loads(result.stdout)
+
+    def test_missing_and_withdrawn_tests(self):
+        (self.root / "system-tests/ST-001.md").unlink()
+        self.write(self.at, self.read(self.at).replace("draft", "deprecated").replace("候補", "取り下げ"))
+        self.assertEqual([(f["id"], f["rule"]) for f in self.findings(1)],
+                         [("REQ-001", "RM001"), ("SPEC-001", "RM002")])
+        self.assertEqual(self.run_cli("check").returncode, 0)
+
+    def test_current_exemption_only(self):
+        (self.root / self.at).unlink()
+        text = self.read(self.req).replace("x-rm-version: 1", "x-rm-version: 1\nx-rm-exempt-at: 対象外 | PM | 2026-12-18 | 1")
+        self.write(self.req, text)
+        self.assertEqual(self.findings(0), [])
+        self.write(self.req, text.replace("version: 1", "version: 2"))
+        self.assertEqual(self.findings(1)[0]["rule"], "RM001")
+        self.write(self.req, text.replace("| PM |", "| |"))
+        result = self.run_cli("lint", "json")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("exempt-at", result.stderr)
+
+    def test_non_must_and_markdown_examples(self):
+        (self.root / self.at).unlink()
+        text = self.read(self.req).replace("Must", "Should").replace("## 要求文", """## 要求文
+不適切な例を除く。`適切に` [簡単に](url)
+> 高速に
+~~~
+なるべく
+~~~
+**迅速に**対応し、必要に応じて通知する。""").replace("## 補足", "## 補足\n容易に")
+        self.write(self.req, text)
+        warning, = self.findings(0)
+        self.assertEqual((warning["severity"], warning["rule"], warning["path"]), ("warning", "RM003", self.req))
+        self.assertIn("迅速に、必要に応じて", warning["message"])
+        self.assertTrue(text.splitlines()[warning["line"] - 1].startswith("**迅速に"))
+        self.assertIn("警告 1 件", self.run_cli("lint").stdout)
+
+
+class TestExport(Base):
+    def test_json_preserves_source_and_trace(self):
+        result = self.run_cli("export", "json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["schema_version"], 1)
+        records = {m["id"]: m for m in data["items"]}
+        self.assertEqual(set(records), {p.stem for p in self.root.glob("*/*.md")})
+        self.assertEqual(records["REQ-001"]["fields"]["sources"], ["WISH-001#2"])
+        self.assertNotIn("trace:begin", records["REQ-001"]["body"])
+        self.assertIn({"s": "REQ-001", "t": "SPEC-001", "kind": "trace", "ref": "REQ-001"}, data["edges"])
+
+    def test_review_includes_acceptance_and_system_tests(self):
+        result = self.run_cli("export", "markdown")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for key in ("GOAL-001", "REQ-001", "SPEC-001", "ST-001", "AT-001"):
+            self.assertEqual(result.stdout.count("### " + key + " "), 1)
+        self.assertIn("- 受入テスト　AT-001", result.stdout)
+        self.assertIn("- システムテスト　ST-001", result.stdout)
+        self.assertNotIn("trace:begin", result.stdout)
+
+    def test_partial_acceptance_criteria_block_export(self):
+        path = "acceptance-tests/AT-001.md"
+        self.write(path, re.sub(r"(?m)^x-rm-then:.*$", "x-rm-then:  ", self.read(path)))
+        result = self.run_cli("export", "json")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("x-rm-then", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_numeric_evaluation(self):
+        path = "specifications/SPEC-001.md"
+        original = self.read(path)
+        fields = "x-rm-metric: latency\nx-rm-unit: ms\nx-rm-condition: normal\nx-rm-operator: le\nx-rm-threshold: 0.1\n"
+        self.write(path, original.replace("type:", fields + "type:", 1))
+        args = ("evaluate", "SPEC-001", "--metric", "latency", "--condition", "normal", "--unit", "ms")
+        for value, code in (("0.1", 0), ("0.10000000000000001", 1), ("NaN", 2), ("1e2", 2)):
+            result = self.run_cli(*args, "--value", value)
+            self.assertEqual(result.returncode, code, result.stderr)
+        self.assertEqual(self.run_cli(*args).returncode, 2)
+        self.assertEqual(self.run_cli(*args[:-1], "s", "--value", "0").returncode, 2)
+        self.assertEqual(self.read(path), original.replace("type:", fields + "type:", 1))
+
+    def test_invalid_bundle_produces_no_export(self):
+        (self.root / "goals" / "GOAL-001.md").unlink()
+        for fmt in ("markdown", "json"):
+            result = self.run_cli("export", fmt)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("GOAL-001", result.stderr)
+            self.assertEqual(result.stdout, "")
 
 
 if __name__ == "__main__":

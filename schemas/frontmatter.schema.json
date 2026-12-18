@@ -1,0 +1,1017 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "要求管理の記録（trace.parse_text で読み込んだ frontmatter）",
+  "type": "object",
+  "required": [
+    "type",
+    "title",
+    "status"
+  ],
+  "not": {
+    "required": [
+      "id"
+    ]
+  },
+  "properties": {
+    "title": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "type": {
+      "enum": [
+        "要望記録",
+        "目的",
+        "要求",
+        "要件",
+        "基本設計",
+        "詳細設計",
+        "コード",
+        "コードレビュー",
+        "単体テスト",
+        "結合テスト",
+        "システムテスト",
+        "受入テスト",
+        "変更"
+      ]
+    },
+    "status": {
+      "enum": [
+        "deprecated",
+        "draft",
+        "stable"
+      ]
+    },
+    "x-rm-domain": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "x-rm-version": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "x-rm-created": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "x-rm-priority": {
+      "enum": [
+        "Could",
+        "Must",
+        "Should"
+      ]
+    },
+    "x-rm-operator": {
+      "enum": [
+        "eq",
+        "ge",
+        "gt",
+        "le",
+        "lt"
+      ]
+    },
+    "x-rm-threshold": {
+      "type": "string",
+      "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$"
+    },
+    "x-rm-affects": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "x-rm-derives_from": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "x-rm-implements": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "x-rm-realizes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "x-rm-refines": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "x-rm-related": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "x-rm-reviews": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "x-rm-satisfies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "x-rm-sources": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "x-rm-symbols": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "x-rm-verifies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "x-rm-given": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "x-rm-when": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "x-rm-then": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "x-rm-metric": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "x-rm-condition": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "x-rm-unit": {
+      "type": "string",
+      "pattern": "\\S"
+    }
+  },
+  "additionalProperties": {
+    "type": "string"
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "要望記録"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "x-rm-status",
+          "x-rm-owner",
+          "x-rm-created",
+          "x-rm-version",
+          "x-rm-held",
+          "x-rm-from"
+        ],
+        "properties": {
+          "x-rm-status": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-held": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-from": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "目的"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "x-rm-status",
+          "x-rm-owner",
+          "x-rm-created",
+          "x-rm-version",
+          "x-rm-rationale"
+        ],
+        "properties": {
+          "x-rm-status": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-rationale": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "要求"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "x-rm-status",
+          "x-rm-owner",
+          "x-rm-created",
+          "x-rm-version",
+          "x-rm-rationale",
+          "x-rm-kind",
+          "x-rm-source",
+          "x-rm-priority"
+        ],
+        "properties": {
+          "x-rm-status": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-rationale": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-kind": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-source": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-derives_from": {
+            "items": {
+              "pattern": "^GOAL-[0-9]{3,}$"
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "x-rm-status": {
+              "const": "取り下げ"
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "x-rm-derives_from"
+          ],
+          "properties": {
+            "x-rm-derives_from": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "要件"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "x-rm-status",
+          "x-rm-owner",
+          "x-rm-created",
+          "x-rm-version",
+          "x-rm-rationale",
+          "x-rm-kind",
+          "x-rm-priority",
+          "x-rm-verification"
+        ],
+        "properties": {
+          "x-rm-status": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-rationale": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-kind": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-verification": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-satisfies": {
+            "items": {
+              "pattern": "^REQ-[0-9]{3,}$"
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "x-rm-status": {
+              "const": "取り下げ"
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "x-rm-satisfies"
+          ],
+          "properties": {
+            "x-rm-satisfies": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "基本設計"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "x-rm-status",
+          "x-rm-owner",
+          "x-rm-created",
+          "x-rm-version",
+          "x-rm-rationale",
+          "x-rm-kind"
+        ],
+        "properties": {
+          "x-rm-status": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-rationale": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-kind": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-realizes": {
+            "items": {
+              "pattern": "^SPEC-[0-9]{3,}$"
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "x-rm-status": {
+              "const": "取り下げ"
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "x-rm-realizes"
+          ],
+          "properties": {
+            "x-rm-realizes": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "詳細設計"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "x-rm-status",
+          "x-rm-owner",
+          "x-rm-created",
+          "x-rm-version",
+          "x-rm-rationale"
+        ],
+        "properties": {
+          "x-rm-status": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-rationale": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-refines": {
+            "items": {
+              "pattern": "^BD-[0-9]{3,}$"
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "x-rm-status": {
+              "const": "取り下げ"
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "x-rm-refines"
+          ],
+          "properties": {
+            "x-rm-refines": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "コード"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "x-rm-status",
+          "x-rm-owner",
+          "x-rm-created",
+          "x-rm-version",
+          "x-rm-rationale",
+          "x-rm-path",
+          "x-rm-symbols"
+        ],
+        "properties": {
+          "x-rm-status": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-rationale": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-path": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-symbols": {
+            "minItems": 1
+          },
+          "x-rm-implements": {
+            "items": {
+              "pattern": "^DD-[0-9]{3,}$"
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "x-rm-status": {
+              "const": "取り下げ"
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "x-rm-implements"
+          ],
+          "properties": {
+            "x-rm-implements": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "コードレビュー"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "x-rm-status",
+          "x-rm-owner",
+          "x-rm-created",
+          "x-rm-version",
+          "x-rm-rationale"
+        ],
+        "properties": {
+          "x-rm-status": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-rationale": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-reviews": {
+            "items": {
+              "pattern": "^CODE-[0-9]{3,}$"
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "x-rm-status": {
+              "const": "取り下げ"
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "x-rm-reviews"
+          ],
+          "properties": {
+            "x-rm-reviews": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "単体テスト"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "x-rm-status",
+          "x-rm-owner",
+          "x-rm-created",
+          "x-rm-version",
+          "x-rm-rationale",
+          "x-rm-path",
+          "x-rm-symbols"
+        ],
+        "properties": {
+          "x-rm-status": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-rationale": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-path": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-symbols": {
+            "minItems": 1
+          },
+          "x-rm-verifies": {
+            "items": {
+              "pattern": "^DD-[0-9]{3,}$"
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "x-rm-status": {
+              "const": "取り下げ"
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "x-rm-verifies"
+          ],
+          "properties": {
+            "x-rm-verifies": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "結合テスト"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "x-rm-status",
+          "x-rm-owner",
+          "x-rm-created",
+          "x-rm-version",
+          "x-rm-rationale"
+        ],
+        "properties": {
+          "x-rm-status": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-rationale": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-verifies": {
+            "items": {
+              "pattern": "^BD-[0-9]{3,}$"
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "x-rm-status": {
+              "const": "取り下げ"
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "x-rm-verifies"
+          ],
+          "properties": {
+            "x-rm-verifies": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "システムテスト"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "x-rm-status",
+          "x-rm-owner",
+          "x-rm-created",
+          "x-rm-version",
+          "x-rm-rationale"
+        ],
+        "properties": {
+          "x-rm-status": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-rationale": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-verifies": {
+            "items": {
+              "pattern": "^SPEC-[0-9]{3,}$"
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "x-rm-status": {
+              "const": "取り下げ"
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "x-rm-verifies"
+          ],
+          "properties": {
+            "x-rm-verifies": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "受入テスト"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "x-rm-status",
+          "x-rm-owner",
+          "x-rm-created",
+          "x-rm-version",
+          "x-rm-rationale"
+        ],
+        "properties": {
+          "x-rm-status": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-rationale": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-verifies": {
+            "items": {
+              "pattern": "^REQ-[0-9]{3,}$"
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "x-rm-status": {
+              "const": "取り下げ"
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "x-rm-verifies"
+          ],
+          "properties": {
+            "x-rm-verifies": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "変更"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "x-rm-status",
+          "x-rm-owner",
+          "x-rm-created",
+          "x-rm-version",
+          "x-rm-rationale",
+          "x-rm-level",
+          "x-rm-reason"
+        ],
+        "properties": {
+          "x-rm-status": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-owner": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-rationale": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-level": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "x-rm-reason": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "deprecated"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "x-rm-status": {
+            "enum": [
+              "取り下げ"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "draft"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "x-rm-status": {
+            "enum": [
+              "候補",
+              "未実装",
+              "一部"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "stable"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "x-rm-status": {
+            "enum": [
+              "整理済",
+              "承認",
+              "実装中",
+              "検証済",
+              "実装済"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "anyOf": [
+          {
+            "required": [
+              "x-rm-given"
+            ]
+          },
+          {
+            "required": [
+              "x-rm-when"
+            ]
+          },
+          {
+            "required": [
+              "x-rm-then"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "required": [
+          "x-rm-given",
+          "x-rm-when",
+          "x-rm-then"
+        ],
+        "properties": {
+          "type": {
+            "const": "受入テスト"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "anyOf": [
+          {
+            "required": [
+              "x-rm-metric"
+            ]
+          },
+          {
+            "required": [
+              "x-rm-condition"
+            ]
+          },
+          {
+            "required": [
+              "x-rm-unit"
+            ]
+          },
+          {
+            "required": [
+              "x-rm-operator"
+            ]
+          },
+          {
+            "required": [
+              "x-rm-threshold"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "required": [
+          "x-rm-metric",
+          "x-rm-condition",
+          "x-rm-unit",
+          "x-rm-operator",
+          "x-rm-threshold"
+        ],
+        "properties": {
+          "type": {
+            "const": "要件"
+          }
+        }
+      }
+    }
+  ]
+}

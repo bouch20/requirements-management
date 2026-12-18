@@ -2,3 +2,6 @@
 *.swp
 .env
 site/
+__pycache__/
+*.py[cod]
+artifacts/

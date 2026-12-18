@@ -1,0 +1,46 @@
+name: Requirements validation
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Summarize PR impact
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          python3 scripts/trace.py impact "$base" "$HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Lint knowledge
+        run: |
+          python3 scripts/trace.py lint
+          python3 scripts/catalog.py --check
+      - name: Install JSON Schema test dependency
+        run: python3 -m pip install jsonschema==4.25.1
+      - name: Run unit and integration tests
+        run: python3 -B scripts/verify.py
+      - name: Summarize verification
+        if: always() && hashFiles('artifacts/evidence.json') != ''
+        run: python3 scripts/trace.py progress --evidence artifacts/evidence.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve verification evidence
+        if: always() && hashFiles('artifacts/evidence.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-${{ github.sha }}-${{ github.run_attempt }}
+          path: artifacts/evidence.json

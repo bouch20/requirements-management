@@ -12,6 +12,12 @@ x-rm-version: 1
 x-rm-verification: テスト
 x-rm-satisfies: [REQ-000]
 x-rm-related: []
+# 任意。使う場合は以下をすべて記入する
+# x-rm-metric:
+# x-rm-condition:
+# x-rm-unit:
+# x-rm-operator:
+# x-rm-threshold:
 ---
 
 ## 要件文
